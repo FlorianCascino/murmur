@@ -40,3 +40,10 @@ final class TranscriptParserTests: XCTestCase {
         XCTAssertEqual(LlamaClient.stripReasoning("<think>hmm</think>## Notes"), "## Notes")
     }
 }
+
+final class ModelLabelTests: XCTestCase {
+    func testShortName() {
+        XCTAssertEqual(ModelLabel.short("ggml-org/LFM3-Omni-2B-GGUF:Q8_0"), "LFM3-Omni-2B Q8_0")
+        XCTAssertEqual(ModelLabel.short("gemma"), "gemma")
+    }
+}

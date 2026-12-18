@@ -80,7 +80,8 @@ struct MenuBarView: View {
             }
         }
         .padding(14)
-        .frame(width: 320)
+        .frame(width: 320, alignment: .leading)
+        .clipped()
         .tint(Theme.accent)
         .task {
             Updater.shared.check()
@@ -128,10 +129,10 @@ struct MenuBarView: View {
 
             VStack(spacing: 2) {
                 SettingRow("Template") {
-                    Picker("Template", selection: $templateID) {
-                        ForEach(state.templates) { Text($0.name).tag($0.id) }
-                    }
-                    .onChange(of: templateID) { Prefs.defaultTemplateID = templateID }
+                    CompactMenu(selection: $templateID,
+                                options: state.templates.map { ($0.id, $0.name) },
+                                title: state.templates.first { $0.id == templateID }?.name ?? "Choose…")
+                        .onChange(of: templateID) { Prefs.defaultTemplateID = templateID }
                 }
                 if state.availableModels.isEmpty {
                     SettingRow("Models") {
@@ -140,18 +141,19 @@ struct MenuBarView: View {
                     }
                 } else {
                     SettingRow("Summary") {
-                        Picker("Summary", selection: $summaryModel) {
-                            ForEach(state.availableModels) { m in Text(ModelLabel.text(m)).tag(m.id) }
-                        }
-                        .onChange(of: summaryModel) { Prefs.model = summaryModel }
+                        CompactMenu(selection: $summaryModel,
+                                    options: state.availableModels.map { ($0.id, ModelLabel.text($0)) },
+                                    title: summaryModel.isEmpty ? "Choose…" : ModelLabel.short(summaryModel),
+                                    loaded: state.availableModels.first { $0.id == summaryModel }?.status == "loaded")
+                            .onChange(of: summaryModel) { Prefs.model = summaryModel }
                     }
                     if accurate {
                         SettingRow("Audio") {
-                            Picker("Audio", selection: $audioModel) {
-                                Text("Choose…").tag("")
-                                ForEach(state.availableModels.filter(\.acceptsAudio)) { m in Text(ModelLabel.text(m)).tag(m.id) }
-                            }
-                            .onChange(of: audioModel) { Prefs.transcriptionModel = audioModel }
+                            CompactMenu(selection: $audioModel,
+                                        options: [("", "Choose…")] + state.availableModels.filter(\.acceptsAudio).map { ($0.id, ModelLabel.text($0)) },
+                                        title: audioModel.isEmpty ? "Choose…" : ModelLabel.short(audioModel),
+                                        loaded: state.availableModels.first { $0.id == audioModel }?.status == "loaded")
+                                .onChange(of: audioModel) { Prefs.transcriptionModel = audioModel }
                         }
                     }
                 }
@@ -197,15 +199,46 @@ struct SettingRow<Content: View>: View {
     var body: some View {
         HStack(spacing: 8) {
             Text(title).font(.callout).foregroundStyle(.secondary)
+                .fixedSize()
             Spacer(minLength: 8)
             content
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .menuStyle(.borderlessButton)
-                .fixedSize()
                 .font(.callout)
+                .layoutPriority(1)
         }
         .frame(height: 28)
+    }
+}
+
+/// A menu whose button never grows past the row: long names are shortened in the middle.
+struct CompactMenu<ID: Hashable>: View {
+    @Binding var selection: ID
+    let options: [(ID, String)]
+    let title: String
+    var loaded = false
+
+    var body: some View {
+        Menu {
+            ForEach(options, id: \.0) { option in
+                Button { selection = option.0 } label: {
+                    if option.0 == selection { Label(option.1, systemImage: "checkmark") } else { Text(option.1) }
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                if loaded { Circle().fill(.green).frame(width: 6, height: 6).accessibilityLabel("Loaded") }
+                Text(title).lineLimit(1).truncationMode(.middle)
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 24)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.primary.opacity(0.06)))
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .frame(maxWidth: 190, alignment: .trailing)
+        .help(title)
     }
 }
 

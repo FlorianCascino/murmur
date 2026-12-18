@@ -269,6 +269,18 @@ enum ModelLabel {
         if let s = m.status { t += "  (\(s))" }
         return t
     }
+
+    /// "ggml-org/LFM3-Omni-2B-GGUF:Q8_0" -> "LFM3-Omni-2B Q8_0": short enough for the menu bar panel.
+    static func short(_ id: String) -> String {
+        var name = id.split(separator: "/").last.map(String.init) ?? id
+        var quant = ""
+        if let colon = name.lastIndex(of: ":") {
+            quant = String(name[name.index(after: colon)...])
+            name = String(name[..<colon])
+        }
+        for suffix in ["-GGUF", "-gguf", ".gguf"] where name.hasSuffix(suffix) { name.removeLast(suffix.count) }
+        return quant.isEmpty ? name : "\(name) \(quant)"
+    }
 }
 
 /// New builds: where they come from, where Murmur lives, and cleaning up old copies.
