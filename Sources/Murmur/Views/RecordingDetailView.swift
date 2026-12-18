@@ -8,12 +8,15 @@ struct RecordingDetailView: View {
         if let rec = state.recording(recordingID) {
             VStack(spacing: 0) {
                 header(rec)
-                Divider()
                 HSplitView {
-                    TranscriptPane(rec: rec).frame(minWidth: 300)
-                    SummaryPane(rec: rec).frame(minWidth: 320)
+                    TranscriptPane(rec: rec).frame(minWidth: 320)
+                    SummaryPane(rec: rec)
+                        .glassSurface(22)
+                        .padding(12)
+                        .frame(minWidth: 340)
                 }
             }
+            .tint(Theme.accent)
         }
     }
 
@@ -22,7 +25,7 @@ struct RecordingDetailView: View {
             HStack {
                 TextField("Title", text: Binding(get: { rec.title }, set: { v in state.update(rec.id) { $0.title = v } }))
                     .textFieldStyle(.plain)
-                    .font(.title2.weight(.semibold))
+                    .font(.system(size: 22, weight: .semibold))
                 Spacer()
                 Menu {
                     Button("Summary + transcript (Markdown)…") { Exporter.save(rec, kind: .both) }
@@ -33,6 +36,7 @@ struct RecordingDetailView: View {
                     Button("Copy transcript") { Exporter.copy(Exporter.markdown(rec, kind: .transcript)) }
                 } label: { Label("Export", systemImage: "square.and.arrow.up") }
                     .fixedSize()
+                    .glassButton()
                 ProcessingMenu(rec: rec)
                 Menu {
                     Menu("Move to Folder") {
@@ -47,15 +51,20 @@ struct RecordingDetailView: View {
                         .disabled(!state.hasAudio(rec.id))
                     Divider()
                     Button("Delete recording", role: .destructive) { state.delete(rec.id) }
-                } label: { Image(systemName: "ellipsis.circle") }
+                } label: { Image(systemName: "ellipsis") }
                     .menuIndicator(.hidden)
                     .fixedSize()
+                    .glassButton()
             }
-            HStack(spacing: 10) {
-                Text(rec.createdAt, format: .dateTime.weekday().day().month().year().hour().minute())
-                if rec.duration > 0 { Text(Recording.clock(rec.duration)) }
-                if !rec.speakers.isEmpty { Text("\(rec.speakers.count) speaker\(rec.speakers.count == 1 ? "" : "s")") }
-                if let p = state.progress[rec.id] { ProgressView().controlSize(.small); Text(p) }
+            HStack(spacing: 14) {
+                Label { Text(rec.createdAt, format: .dateTime.weekday().day().month().hour().minute()) } icon: { Image(systemName: "calendar") }
+                if rec.duration > 0 { Label(Recording.clock(rec.duration), systemImage: "clock") }
+                if !rec.speakers.isEmpty { Label("\(rec.speakers.count)", systemImage: "person.2").help("Speakers") }
+                if let p = state.progress[rec.id] {
+                    HStack(spacing: 6) { ProgressView().controlSize(.small); Text(p) }
+                        .padding(.horizontal, 10).padding(.vertical, 3)
+                        .glassCapsule(tint: Theme.accent.opacity(0.2))
+                }
             }
             .font(.callout)
             .foregroundStyle(.secondary)
@@ -97,15 +106,14 @@ struct TranscriptPane: View {
             if rec.speakers.count > 0 {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack {
-                        ForEach(rec.speakers, id: \.self) { sp in
-                            Button {
-                                renaming = sp; newName = sp
-                            } label: {
-                                Label(sp, systemImage: "pencil").font(.caption)
+                        GlassGroup(spacing: 6) {
+                            HStack(spacing: 6) {
+                                ForEach(rec.speakers, id: \.self) { sp in
+                                    Button { renaming = sp; newName = sp } label: { SpeakerChip(name: sp, compact: true) }
+                                        .buttonStyle(.plain)
+                                        .help("Rename \(sp)")
+                                }
                             }
-                            .buttonStyle(.bordered)
-                            .tint(SpeakerColor.color(for: sp))
-                            .help("Rename this speaker")
                         }
                     }
                     .padding(.horizontal)
@@ -119,12 +127,14 @@ struct TranscriptPane: View {
                                        description: Text(state.progress[rec.id] ?? ""))
             } else {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 12) {
-                        ForEach(filtered) { seg in
-                            SegmentRow(speaker: seg.speaker, time: seg.start, text: seg.text)
+                    LazyVStack(alignment: .leading, spacing: 14) {
+                        let list = filtered
+                        ForEach(Array(list.enumerated()), id: \.element.id) { i, seg in
+                            SegmentRow(speaker: seg.speaker, time: seg.start, text: seg.text,
+                                       continued: i > 0 && list[i - 1].speaker == seg.speaker)
                         }
                     }
-                    .padding()
+                    .padding(20)
                 }
             }
         }
@@ -179,6 +189,7 @@ struct SummaryPane: View {
                     Button("Stop") { state.cancelSummary(rec.id) }
                 } else {
                     Button(rec.summary.isEmpty ? "Summarize" : "Regenerate") { state.summarize(rec.id) }
+                        .glassButton(prominent: rec.summary.isEmpty)
                         .disabled(rec.activeSegments.isEmpty || rec.status == .transcribing || rec.status == .refining)
                 }
                 Button(editing ? "Done" : "Edit") {
@@ -211,7 +222,7 @@ struct SummaryPane: View {
             } else {
                 ScrollView {
                     MarkdownView(markdown: rec.summary)
-                        .padding()
+                        .padding(20)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if let m = rec.summaryModel, rec.status != .summarizing {
                         Text("Written by \(m)").font(.caption).foregroundStyle(.tertiary).padding([.horizontal, .bottom])
@@ -237,6 +248,9 @@ struct ProcessingMenu: View {
                 Task { await state.refine(rec.id) }
             }
             .disabled(!state.hasAudio(rec.id) || [.transcribing, .refining, .recording].contains(rec.status))
+            if let raw = rec.accurateRaw, !raw.isEmpty {
+                Button("Copy the audio model's raw output") { Exporter.copy(raw) }
+            }
             Divider()
             Picker("Speaker separation", selection: Binding(
                 get: { rec.options.speakerEngine },
@@ -249,6 +263,7 @@ struct ProcessingMenu: View {
             Label("Processing", systemImage: "slider.horizontal.3")
         }
         .fixedSize()
+        .glassButton()
         .help("Transcription settings for this recording")
     }
 }

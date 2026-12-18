@@ -23,7 +23,7 @@ struct MarkdownView: View {
         } else if t.hasPrefix("### ") {
             inline(String(t.dropFirst(4))).font(.headline).padding(.top, 4)
         } else if t.hasPrefix("## ") {
-            inline(String(t.dropFirst(3))).font(.title3.weight(.semibold)).padding(.top, 8)
+            inline(String(t.dropFirst(3))).font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.accent).padding(.top, 10)
         } else if t.hasPrefix("# ") {
             inline(String(t.dropFirst(2))).font(.title2.weight(.bold)).padding(.top, 8)
         } else if t == "---" || t == "***" {
@@ -41,14 +41,14 @@ struct MarkdownView: View {
             }
             .padding(.leading, indent)
         } else {
-            inline(t)
+            inline(t).font(Theme.reading).lineSpacing(3)
         }
     }
 
     private func bullet(_ marker: some View, _ text: String, _ indent: CGFloat) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             marker.foregroundStyle(.secondary)
-            inline(text).fixedSize(horizontal: false, vertical: true)
+            inline(text).font(Theme.reading).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
         }
         .padding(.leading, indent)
     }

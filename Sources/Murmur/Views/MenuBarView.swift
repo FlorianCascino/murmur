@@ -11,148 +11,177 @@ struct MenuBarView: View {
     @State private var audioModel = Prefs.transcriptionModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("Murmur").font(.headline)
-                Spacer()
-                Circle().fill(state.isRecording ? Color.red : Color.secondary.opacity(0.4)).frame(width: 8, height: 8)
-                Text(state.isRecording ? "Recording" : "Ready").font(.caption).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 14) {
+            GlassGroup(spacing: 16) {
+                header
             }
 
-            if state.isRecording { recordingSection } else { idleSection }
+            if state.isRecording { liveLines } else { idleOptions }
 
             let busy = state.recordings.filter { [.transcribing, .refining, .summarizing].contains($0.status) }
             if !busy.isEmpty {
-                Divider()
-                ForEach(busy) { rec in
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(rec.title).font(.callout).lineLimit(1)
-                            Text(state.progress[rec.id] ?? rec.status.rawValue.capitalized).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(busy) { rec in
+                        HStack(spacing: 10) {
+                            ProgressView().controlSize(.small)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(rec.title).font(.callout).lineLimit(1)
+                                Text(state.progress[rec.id] ?? rec.status.rawValue.capitalized)
+                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
                         }
                     }
                 }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .glassSurface(14)
             }
 
             let recent = state.recordings.filter { $0.status == .ready || $0.status == .failed }.prefix(3)
             if !recent.isEmpty, !state.isRecording {
-                Divider()
-                Text("Recent").font(.caption).foregroundStyle(.secondary)
-                ForEach(Array(recent)) { rec in
-                    Button { open(rec.id) } label: {
-                        HStack {
-                            Text(rec.title).lineLimit(1)
-                            Spacer()
-                            Text(Recording.clock(rec.duration)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(Array(recent)) { rec in
+                        Button { open(rec.id) } label: {
+                            HStack {
+                                Text(rec.title).lineLimit(1)
+                                Spacer()
+                                Text(Recording.clock(rec.duration)).font(Theme.numeral).foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 8).padding(.vertical, 5)
+                            .contentShape(Rectangle())
                         }
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
 
-            Divider()
-            HStack {
-                Button { open(nil) } label: { Label("Open Library", systemImage: "rectangle.stack") }
+            HStack(spacing: 8) {
+                Button { open(nil) } label: { Label("Open library", systemImage: "rectangle.stack") }
+                    .glassButton()
                 Spacer()
-                SettingsLink { Image(systemName: "gearshape") }.help("Settings")
-                Button { NSApp.terminate(nil) } label: { Image(systemName: "power") }.help("Quit Murmur")
+                SettingsLink { Image(systemName: "gearshape") }
+                    .glassButton()
+                    .help("Settings")
+                Button { NSApp.terminate(nil) } label: { Image(systemName: "power") }
+                    .glassButton()
+                    .help("Quit Murmur")
             }
-            .buttonStyle(.borderless)
+            .controlSize(.regular)
         }
-        .padding(14)
-        .frame(width: 320)
+        .padding(16)
+        .frame(width: 340)
+        .tint(Theme.accent)
         .task { if state.availableModels.isEmpty { await state.refreshModels() }; summaryModel = Prefs.model; audioModel = Prefs.transcriptionModel }
     }
 
-    private var idleSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Button {
-                Task { await state.startRecording() }
-            } label: {
-                HStack {
-                    Image(systemName: "record.circle.fill").font(.title2)
-                    Text("Start recording").font(.body.weight(.semibold))
-                    Spacer()
-                    Text("⇧⌘R").font(.caption).foregroundStyle(.white.opacity(0.7))
-                }
-                .padding(.vertical, 8).padding(.horizontal, 12)
-                .frame(maxWidth: .infinity)
-                .background(RoundedRectangle(cornerRadius: 10).fill(Color.red.gradient))
-                .foregroundStyle(.white)
+    /// The orb and what it is doing.
+    private var header: some View {
+        HStack(spacing: 14) {
+            RecordOrb(isRecording: state.isRecording, level: state.liveLevel) {
+                Task { state.isRecording ? await state.stopRecording() : await state.startRecording() }
             }
-            .buttonStyle(.plain)
-
-            Toggle("Include call audio (Teams, Zoom…)", isOn: $callAudio)
-                .onChange(of: callAudio) { Prefs.captureSystemAudio = callAudio }
-            Toggle("Accurate pass afterwards", isOn: $accurate)
-                .onChange(of: accurate) { Prefs.defaultAccuratePass = accurate }
-                .help(Prefs.transcriptionModel.isEmpty ? "Choose the audio model in Settings › Transcription" : "Uses \(Prefs.transcriptionModel) on your llama.cpp server")
-            Picker("Template", selection: Binding(get: { Prefs.defaultTemplateID }, set: { Prefs.defaultTemplateID = $0 })) {
-                ForEach(state.templates) { Text($0.name).tag($0.id) }
-            }
-            if state.availableModels.isEmpty {
-                Button("Connect to llama.cpp") { Task { await state.refreshModels() } }
-                    .font(.caption)
-            } else {
-                Picker("Summary model", selection: $summaryModel) {
-                    ForEach(state.availableModels) { m in Text(ModelLabel.text(m)).tag(m.id) }
-                }
-                .onChange(of: summaryModel) { Prefs.model = summaryModel }
-                if accurate {
-                    Picker("Audio model", selection: $audioModel) {
-                        Text("Choose…").tag("")
-                        ForEach(state.availableModels.filter(\.acceptsAudio)) { m in Text(ModelLabel.text(m)).tag(m.id) }
-                    }
-                    .onChange(of: audioModel) { Prefs.transcriptionModel = audioModel }
+            .keyboardShortcut("r", modifiers: [.command, .shift])
+            VStack(alignment: .leading, spacing: 2) {
+                if state.isRecording, let start = state.recordingStart {
+                    Text(timerInterval: start...Date.distantFuture, countsDown: false).font(Theme.timer)
+                    Text("Recording · click to stop").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("Murmur").font(.title3.weight(.semibold))
+                    Text("Click to record a meeting").font(.callout).foregroundStyle(.secondary)
                 }
             }
-        }
-        .toggleStyle(.switch)
-        .controlSize(.small)
-    }
-
-    private var recordingSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center) {
-                if let start = state.recordingStart {
-                    Text(timerInterval: start...Date.distantFuture, countsDown: false)
-                        .font(.system(size: 28, weight: .light).monospacedDigit())
-                }
-                Spacer()
-                LevelMeter(level: state.liveLevel)
-            }
-            if !state.liveStatus.isEmpty {
-                Text(state.liveStatus).font(.caption).foregroundStyle(.secondary).lineLimit(3)
-            }
-            VStack(alignment: .leading, spacing: 4) {
-                ForEach(state.liveLines.suffix(3)) { line in
-                    (Text(line.speaker + "  ").foregroundStyle(SpeakerColor.color(for: line.speaker)).bold() + Text(line.text))
-                        .font(.caption).lineLimit(2)
-                }
-                if state.liveLines.isEmpty {
-                    Text("Live transcript appears here…").font(.caption).foregroundStyle(.tertiary)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            HStack {
-                Button {
-                    Task { await state.stopRecording() }
-                } label: {
-                    Label("Stop", systemImage: "stop.fill").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent).tint(.red).controlSize(.large)
-                Button { if let id = state.activeID { open(id) } } label: { Image(systemName: "arrow.up.forward.app") }
-                    .controlSize(.large)
+            Spacer(minLength: 0)
+            if state.isRecording, let id = state.activeID {
+                Button { open(id) } label: { Image(systemName: "arrow.up.forward.app") }
+                    .glassButton()
                     .help("Show the live transcript in the library")
             }
         }
     }
 
+    private var idleOptions: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            GlassGroup(spacing: 8) {
+                HStack(spacing: 8) {
+                    OptionChip(title: "Call audio", systemImage: "speaker.wave.2", isOn: $callAudio)
+                        .onChange(of: callAudio) { Prefs.captureSystemAudio = callAudio }
+                        .help("Also record what the Mac plays: the other side of Teams or Zoom")
+                    OptionChip(title: "Accurate pass", systemImage: "checkmark.seal", isOn: $accurate)
+                        .onChange(of: accurate) { Prefs.defaultAccuratePass = accurate }
+                        .help("After the meeting, re-transcribe with your audio model for better text and speakers")
+                }
+            }
+            VStack(spacing: 6) {
+                Picker("Template", selection: Binding(get: { Prefs.defaultTemplateID }, set: { Prefs.defaultTemplateID = $0 })) {
+                    ForEach(state.templates) { Text($0.name).tag($0.id) }
+                }
+                if state.availableModels.isEmpty {
+                    Button("Connect to llama.cpp") { Task { await state.refreshModels() } }
+                        .glassButton()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    Picker("Summary", selection: $summaryModel) {
+                        ForEach(state.availableModels) { m in Text(ModelLabel.text(m)).tag(m.id) }
+                    }
+                    .onChange(of: summaryModel) { Prefs.model = summaryModel }
+                    if accurate {
+                        Picker("Audio", selection: $audioModel) {
+                            Text("Choose…").tag("")
+                            ForEach(state.availableModels.filter(\.acceptsAudio)) { m in Text(ModelLabel.text(m)).tag(m.id) }
+                        }
+                        .onChange(of: audioModel) { Prefs.transcriptionModel = audioModel }
+                    }
+                }
+            }
+            .controlSize(.small)
+            .padding(12)
+            .glassSurface(14)
+        }
+    }
+
+    private var liveLines: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !state.liveStatus.isEmpty {
+                Text(state.liveStatus).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+            }
+            ForEach(state.liveLines.suffix(3)) { line in
+                VStack(alignment: .leading, spacing: 3) {
+                    SpeakerChip(name: line.speaker, compact: true)
+                    Text(line.text).font(Theme.readingSmall).lineLimit(2)
+                }
+            }
+            if state.liveLines.isEmpty {
+                Text("Words appear here a few seconds after someone speaks.")
+                    .font(Theme.readingSmall).foregroundStyle(.secondary)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassSurface(14)
+    }
+
     private func open(_ id: UUID?) {
         if let id { state.selectedID = id }
         LibraryWindow.open(openWindow)
+    }
+}
+
+/// An on/off option as a glass capsule.
+struct OptionChip: View {
+    let title: String
+    let systemImage: String
+    @Binding var isOn: Bool
+
+    var body: some View {
+        Button { isOn.toggle() } label: {
+            Label(title, systemImage: isOn ? systemImage : "circle.dashed")
+                .font(.callout.weight(isOn ? .semibold : .regular))
+                .foregroundStyle(isOn ? Theme.accent : .secondary)
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .glassCapsule(tint: isOn ? Theme.accent.opacity(0.25) : nil, interactive: true)
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(isOn ? "On" : "Off")
     }
 }
 

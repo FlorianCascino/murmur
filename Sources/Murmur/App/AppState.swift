@@ -269,8 +269,11 @@ final class AppState {
         let worker = AccurateTranscriber(client: transcriptionClient, model: model,
                                          maxMinutesPerRequest: Prefs.maxMinutesPerRequest, context: rec.notes)
         do {
-            let segments = try await worker.transcribe(tracks: tracks, micSpeech: rec.micSpeech, progress: progressHandler)
+            let result = try await worker.transcribe(tracks: tracks, micSpeech: rec.micSpeech,
+                                                     reference: rec.segments, progress: progressHandler)
+            let segments = result.segments
             update(id) {
+                $0.accurateRaw = result.raw
                 $0.accurateSegments = segments.isEmpty ? nil : segments
                 $0.accurateModel = model ?? "audio model"
                 $0.preferredVersion = .accurate

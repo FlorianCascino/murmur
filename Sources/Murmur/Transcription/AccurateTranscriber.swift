@@ -15,7 +15,17 @@ struct AccurateTranscriber {
 
     static let sampleRate = 16_000
 
-    static func prompt(context: String) -> String {
+    /// NVIDIA Nemotron 3.5 Transcribe was trained on fixed prompts; with its own diarization
+    /// prompt it marks turns with <spk:0>…<spk:3>. Other formats confuse it.
+    static func isNemotronTranscribe(_ model: String?) -> Bool {
+        let m = (model ?? "").lowercased()
+        return m.contains("nemotron") && m.contains("transcribe")
+    }
+
+    static func prompt(context: String, model: String?) -> String {
+        if isNemotronTranscribe(model) {
+            return "Transcribe this audio with punctuation and capitalization. Include all spoken words and verbal fillers. Write numbers in their standard written form. Put speaker tags <spk:0> <spk:1> <spk:2> <spk:3> on the transcription."
+        }
         var p = """
         Transcribe this meeting recording word for word, in the language spoken.
         Start a new line every time the speaker changes, in exactly this format:
@@ -31,11 +41,14 @@ struct AccurateTranscriber {
     /// - Parameters:
     ///   - tracks: audio files with the second at which each starts in the meeting; they are mixed to one track.
     ///   - micSpeech: when the microphone owner spoke, to name their voice "You".
+    ///   - reference: the standard transcript, whose word times place the model's turns in time.
     func transcribe(tracks: [(url: URL, offset: TimeInterval)], micSpeech: [ClosedRange<TimeInterval>],
-                    progress: @escaping @Sendable (String) -> Void) async throws -> [TranscriptSegment] {
+                    reference: [TranscriptSegment],
+                    progress: @escaping @Sendable (String) -> Void) async throws -> Result {
         progress("Preparing audio for \(model ?? "the audio model")…")
         let mixed = try Self.mix(tracks)
-        guard !mixed.isEmpty else { return [] }
+        guard !mixed.isEmpty else { return Result(segments: [], raw: "") }
+        var raw = ""
 
         let partLength = max(1, maxMinutesPerRequest) * 60 * Self.sampleRate
         let partCount = (mixed.count + partLength - 1) / partLength
@@ -50,10 +63,18 @@ struct AccurateTranscriber {
                      ? "Transcribing with \(model ?? "the audio model") (this can take a while)…"
                      : "Transcribing part \(part + 1) of \(partCount) with \(model ?? "the audio model")…")
             let wav = Self.wavData(slice)
-            let text = try await client.transcribe(wav: wav, model: model, prompt: Self.prompt(context: context))
+            let text = try await client.transcribe(wav: wav, model: model, prompt: Self.prompt(context: context, model: model))
+            raw += (raw.isEmpty ? "" : "\n\n--- part \(part + 1) ---\n\n") + text
             all += TranscriptParser.parse(text, offset: offset, duration: duration)
         }
-        return Self.nameYou(all, micSpeech: micSpeech)
+        all = TranscriptAligner.align(all, to: reference)
+        return Result(segments: Self.nameYou(all, micSpeech: micSpeech), raw: raw)
+    }
+
+    struct Result {
+        var segments: [TranscriptSegment]
+        /// The model's own output, kept so it can be inspected.
+        var raw: String
     }
 
     // MARK: - Audio
@@ -117,8 +138,10 @@ enum TranscriptParser {
             items = json
         } else if cleaned.contains("<spk:") {
             // "<spk:0> words <spk:1> words" (optionally with times before the tags)
-            let parts = cleaned.components(separatedBy: "<spk:").dropFirst()
-            for p in parts {
+            let pieces = cleaned.components(separatedBy: "<spk:")
+            let lead = pieces[0].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !lead.isEmpty { items.append((nil, nil, "Speaker 1", lead)) }
+            for p in pieces.dropFirst() {
                 guard let close = p.firstIndex(of: ">") else { continue }
                 let n = Int(p[..<close].trimmingCharacters(in: .whitespaces)) ?? 0
                 var body = String(p[p.index(after: close)...]).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -127,7 +150,12 @@ enum TranscriptParser {
                 items.append((time, nil, "Speaker \(n + 1)", body))
             }
         } else {
-            for raw in cleaned.components(separatedBy: .newlines) {
+            // Put every speaker label on its own line, also when a model runs turns together
+            // ("… right. Speaker 2: Yes, …").
+            let marker = #"\s+(?=(\[?\(?\d{1,2}:\d{2}(:\d{2})?\]?\)?\s*)?(\*\*)?(Speaker|SPEAKER|Spreker|spk)[ _]?\d+(\*\*)?\s*[:\-–])"#
+            let zeroBased = cleaned.range(of: #"(Speaker|SPEAKER|Spreker|spk)[ _]?0+\b"#, options: .regularExpression) != nil
+            let split = cleaned.replacingOccurrences(of: marker, with: "\n", options: .regularExpression)
+            for raw in split.components(separatedBy: .newlines) {
                 var line = raw.trimmingCharacters(in: .whitespaces)
                 guard !line.isEmpty else { continue }
                 line = line.replacingOccurrences(of: "**", with: "")
@@ -135,10 +163,10 @@ enum TranscriptParser {
                 var time: TimeInterval?
                 if let (t, rest) = leadingTime(line) { time = t; line = rest }
                 var speaker: String?
-                if let r = line.range(of: #"^(Speaker|SPEAKER|Spreker|spk)[ _]?(\d+)\s*[:\-–]\s*"#, options: .regularExpression) {
+                if let r = line.range(of: #"^\[?(Speaker|SPEAKER|Spreker|spk)[ _]?(\d+)\]?\s*[:\-–]\s*"#, options: .regularExpression) {
                     let digits = line[r].filter(\.isNumber)
                     let n = Int(digits) ?? 1
-                    speaker = "Speaker \(line.hasPrefix("SPEAKER_") || line.hasPrefix("spk") ? n + 1 : n)"
+                    speaker = "Speaker \(zeroBased ? n + 1 : n)"
                     line = String(line[r.upperBound...])
                 } else if time == nil, let last = items.last {
                     // continuation of the previous turn
@@ -208,5 +236,54 @@ enum TranscriptParser {
             }
             return (num(pick(o, ["Start time", "start", "Start"])), num(pick(o, ["End time", "end", "End"])), name, t)
         }
+    }
+}
+
+/// Places the audio model's turns in time by finding their opening words in the standard
+/// transcript (which has real word times). Turns that can't be found keep estimated times.
+enum TranscriptAligner {
+    private struct RefWord { let w: String; let t: TimeInterval }
+
+    static func norm(_ s: Substring) -> String { s.lowercased().filter { $0.isLetter || $0.isNumber } }
+
+    static func align(_ segments: [TranscriptSegment], to reference: [TranscriptSegment]) -> [TranscriptSegment] {
+        var ref: [RefWord] = []
+        for seg in reference {
+            let words = seg.text.split(whereSeparator: \.isWhitespace).map(norm).filter { !$0.isEmpty }
+            guard !words.isEmpty else { continue }
+            let step = max(0, seg.end - seg.start) / Double(words.count)
+            for (i, w) in words.enumerated() { ref.append(RefWord(w: w, t: seg.start + step * Double(i))) }
+        }
+        guard ref.count > 20, !segments.isEmpty else { return segments }
+
+        var out = segments
+        var cursor = 0
+        for i in out.indices {
+            let probe = out[i].text.split(whereSeparator: \.isWhitespace).map(norm).filter { !$0.isEmpty }.prefix(4)
+            guard probe.count >= 2 else { continue }
+            let window = min(ref.count, cursor + 600)
+            var best: (idx: Int, score: Int)?
+            if cursor < window {
+                for j in cursor..<window {
+                    var score = 0
+                    for (k, w) in probe.enumerated() where j + k < ref.count && ref[j + k].w == w { score += 1 }
+                    if score >= min(3, probe.count), best == nil || score > best!.score { best = (j, score) }
+                    if score == probe.count { break }
+                }
+            }
+            if let best {
+                out[i].start = ref[best.idx].t
+                cursor = best.idx + 1
+            }
+        }
+        // Keep times increasing and give each turn an end at the next turn's start.
+        for i in out.indices {
+            if i > 0, out[i].start < out[i - 1].start { out[i].start = out[i - 1].start }
+        }
+        for i in out.indices {
+            let next = i + 1 < out.count ? out[i + 1].start : max(out[i].end, out[i].start)
+            out[i].end = max(out[i].start, next)
+        }
+        return out
     }
 }

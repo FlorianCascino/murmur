@@ -5,21 +5,16 @@ struct LiveRecordingView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Circle().fill(.red).frame(width: 10, height: 10)
+            HStack(spacing: 14) {
+                RecordOrb(isRecording: true, level: state.liveLevel, size: 52) { Task { await state.stopRecording() } }
                 if let start = state.recordingStart {
-                    Text(timerInterval: start...Date.distantFuture, countsDown: false)
-                        .font(.title2.monospacedDigit())
+                    Text(timerInterval: start...Date.distantFuture, countsDown: false).font(Theme.timer)
                 }
                 Spacer()
                 Button {
                     Exporter.copy(state.liveLines.map { "\($0.speaker): \($0.text)" }.joined(separator: "\n"))
                 } label: { Label("Copy", systemImage: "doc.on.doc") }
-                Button { Task { await state.stopRecording() } } label: {
-                    Label("Stop", systemImage: "stop.fill")
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.red)
+                    .glassButton()
             }
             .padding()
 
@@ -43,7 +38,7 @@ struct LiveRecordingView: View {
 
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 12) {
+                    LazyVStack(alignment: .leading, spacing: 14) {
                         ForEach(state.liveLines) { line in
                             SegmentRow(speaker: line.speaker, time: line.start, text: line.text)
                         }
@@ -73,23 +68,34 @@ struct SegmentRow: View {
     let speaker: String
     let time: TimeInterval?
     let text: String
+    var continued = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                Text(speaker).font(.callout.weight(.semibold)).foregroundStyle(SpeakerColor.color(for: speaker))
-                if let time { Text(Recording.clock(time)).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+        VStack(alignment: .leading, spacing: 6) {
+            if !continued {
+                HStack(spacing: 8) {
+                    SpeakerChip(name: speaker, compact: true)
+                    if let time { Text(Recording.clock(time)).font(Theme.numeral).foregroundStyle(.tertiary) }
+                }
             }
-            Text(text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            Text(text)
+                .font(Theme.reading)
+                .lineSpacing(4)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 640, alignment: .leading)
+                .padding(.leading, 2)
         }
     }
 }
 
 enum SpeakerColor {
-    static let palette: [Color] = [.blue, .orange, .green, .purple, .pink, .teal, .brown, .indigo]
     static func color(for speaker: String) -> Color {
-        if speaker == LiveTranscriber.youLabel { return .accentColor }
+        if speaker == LiveTranscriber.youLabel { return Theme.accent }
+        if let n = Int(speaker.filter(\.isNumber)), speaker.hasPrefix("Speaker") {
+            return Theme.speakerPalette[(n - 1 + Theme.speakerPalette.count) % Theme.speakerPalette.count]
+        }
         let n = speaker.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0xFFFF }
-        return palette[n % palette.count]
+        return Theme.speakerPalette[n % Theme.speakerPalette.count]
     }
 }

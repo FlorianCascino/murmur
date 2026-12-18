@@ -63,6 +63,8 @@ struct Recording: Codable, Identifiable, Hashable {
     /// Transcript from the audio model on the llama.cpp server, when that pass ran.
     var accurateSegments: [TranscriptSegment]?
     var accurateModel: String?
+    /// The audio model's raw output, for checking how it marked speakers.
+    var accurateRaw: String?
     /// Which transcript is shown and summarized.
     var preferredVersion: TranscriptVersion = .accurate
     var options = ProcessingOptions()
@@ -90,7 +92,7 @@ struct Recording: Codable, Identifiable, Hashable {
         id = v(.id, UUID()); title = v(.title, "Recording"); createdAt = v(.createdAt, Date())
         duration = v(.duration, 0); status = v(.status, .ready); templateID = v(.templateID, nil as UUID?)
         notes = v(.notes, ""); segments = v(.segments, []); accurateSegments = v(.accurateSegments, nil as [TranscriptSegment]?)
-        accurateModel = v(.accurateModel, nil as String?); preferredVersion = v(.preferredVersion, .accurate)
+        accurateModel = v(.accurateModel, nil as String?); accurateRaw = v(.accurateRaw, nil as String?); preferredVersion = v(.preferredVersion, .accurate)
         options = v(.options, ProcessingOptions()); folderID = v(.folderID, nil as UUID?)
         micSpeechRanges = v(.micSpeechRanges, nil as [[Double]]?)
         summary = v(.summary, ""); summaryModel = v(.summaryModel, nil as String?); errorMessage = v(.errorMessage, nil as String?)

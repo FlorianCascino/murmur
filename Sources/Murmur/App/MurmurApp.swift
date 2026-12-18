@@ -17,6 +17,7 @@ struct MurmurApp: App {
         Window("Murmur Library", id: "main") {
             MainView()
                 .environment(state)
+                .tint(Theme.accent)
                 .frame(minWidth: 1000, minHeight: 600)
                 .task { await state.refreshModels() }
         }
@@ -32,7 +33,7 @@ struct MurmurApp: App {
         }
 
         Settings {
-            SettingsView().environment(state)
+            SettingsView().environment(state).tint(Theme.accent)
         }
     }
 }
