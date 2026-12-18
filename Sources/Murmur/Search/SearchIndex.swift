@@ -108,11 +108,11 @@ final class SearchIndex {
         for (n, rec) in changed.enumerated() {
             status = "Indexing \(n + 1) of \(changed.count): \(rec.title)"
             var new = Self.chunks(for: rec)
-            if let client {
+            if let embedder = client {
                 do {
                     for batchStart in stride(from: 0, to: new.count, by: 16) {
                         let range = batchStart..<min(new.count, batchStart + 16)
-                        let vectors = try await client.embed(new[range].map { Self.passageText($0, title: rec.title) }, model: model)
+                        let vectors = try await embedder.embed(new[range].map { Self.passageText($0, title: rec.title) }, model: model)
                         for (i, v) in zip(range, vectors) { new[i].vector = v }
                     }
                 } catch {
