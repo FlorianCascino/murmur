@@ -112,15 +112,20 @@ final class Updater {
                 if url.pathExtension == "app", isMurmur(url) {
                     found.append(url)
                 } else if url.lastPathComponent.lowercased().hasPrefix("murmur"), url.pathExtension.isEmpty,
+                          url.path != updates.path,
                           let inner = try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)
-                            .filter({ $0.lastPathComponent != ".DS_Store" }),
-                          inner.count == 1, let only = inner.first, only.pathExtension == "app", isMurmur(only),
-                          !keep.contains(only.standardizedFileURL.path) {
-                    found.append(url)   // e.g. "Murmur versie 5/Murmur.app"
+                            .filter({ $0.lastPathComponent != ".DS_Store" }) {
+                    if inner.isEmpty {
+                        found.append(url)   // left behind by an earlier update
+                    } else if inner.count == 1, let only = inner.first, only.pathExtension == "app", isMurmur(only),
+                              only.standardizedFileURL.path != installURL.path {
+                        found.append(url)   // e.g. "Murmur versie 5/Murmur.app", also the one running now
+                    }
                 }
             }
         }
-        if isOutsideInstallLocation, !found.contains(runningURL) { found.append(runningURL) }
+        let runningFolder = runningURL.deletingLastPathComponent().standardizedFileURL
+        if isOutsideInstallLocation, !found.contains(runningURL), !found.contains(runningFolder) { found.append(runningURL) }
         return found
     }
 
@@ -164,7 +169,8 @@ final class Updater {
     /// Removes old copies without installing anything.
     func removeOldCopies() {
         var failed = 0
-        for url in findOldCopies() where url != runningURL {
+        let runningFolder = runningURL.deletingLastPathComponent().standardizedFileURL
+        for url in findOldCopies() where url != runningURL && url != runningFolder {
             do { try FileManager.default.removeItem(at: url) } catch { failed += 1 }
         }
         oldCopies = findOldCopies()

@@ -320,7 +320,7 @@ struct UpdateSettings: View {
                 } else {
                     ForEach(updater.oldCopies, id: \.self) { Text($0.path).font(.callout).lineLimit(1).truncationMode(.middle) }
                     Button("Remove old copies") { updater.removeOldCopies() }
-                        .disabled(updater.oldCopies.allSatisfy { $0 == updater.runningURL })
+                        .disabled(updater.oldCopies.allSatisfy { $0 == updater.runningURL || $0 == updater.runningURL.deletingLastPathComponent().standardizedFileURL })
                 }
             }
         }
