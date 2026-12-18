@@ -72,6 +72,50 @@ enum Prefs {
         get { d.bool(forKey: "openLibraryAtLaunch") }
         set { d.set(newValue, forKey: "openLibraryAtLaunch") }
     }
+    // MARK: Live transcript
+    static var liveEngine: LiveSpeechEngine {
+        get { d.string(forKey: "liveEngine").flatMap(LiveSpeechEngine.init(rawValue:)) ?? .nemotron }
+        set { d.set(newValue.rawValue, forKey: "liveEngine") }
+    }
+    /// "auto" or a language code (nl, en, de, …) for the Nemotron live model.
+    static var liveLanguage: String {
+        get { d.string(forKey: "liveLanguage") ?? "auto" }
+        set { d.set(newValue, forKey: "liveLanguage") }
+    }
+    static var liveSpeakerSeparation: Bool {
+        get { d.object(forKey: "liveSpeakerSeparation") as? Bool ?? true }
+        set { d.set(newValue, forKey: "liveSpeakerSeparation") }
+    }
+    static var liveDiarizer: LiveDiarizerEngine {
+        get { d.string(forKey: "liveDiarizer").flatMap(LiveDiarizerEngine.init(rawValue:)) ?? .nemotron }
+        set { d.set(newValue.rawValue, forKey: "liveDiarizer") }
+    }
+    /// Several people speak into this Mac's microphone (an in-room meeting): separate them too.
+    static var sharedMicrophone: Bool {
+        get { d.bool(forKey: "sharedMicrophone") }
+        set { d.set(newValue, forKey: "sharedMicrophone") }
+    }
+    static var liveWindowOnTop: Bool {
+        get { d.object(forKey: "liveWindowOnTop") as? Bool ?? true }
+        set { d.set(newValue, forKey: "liveWindowOnTop") }
+    }
+    static var liveTextSize: Double {
+        get { let v = d.double(forKey: "liveTextSize"); return v > 0 ? v : 17 }
+        set { d.set(newValue, forKey: "liveTextSize") }
+    }
+
+    // MARK: Search
+    /// Embedding model on the llama.cpp server; empty = search by words only.
+    static var embeddingModel: String {
+        get { d.string(forKey: "embeddingModel") ?? "" }
+        set { d.set(newValue, forKey: "embeddingModel") }
+    }
+    /// Separate server for embeddings; empty = the summary server.
+    static var embeddingServerURL: String {
+        get { d.string(forKey: "embeddingServerURL") ?? "" }
+        set { d.set(newValue, forKey: "embeddingServerURL") }
+    }
+
     /// Where new builds (Murmur-build-N.zip) are dropped.
     static var updatesFolder: String {
         get { d.string(forKey: "updatesFolder") ?? (NSHomeDirectory() + "/Office projects/2612 Transcriber/Updates") }

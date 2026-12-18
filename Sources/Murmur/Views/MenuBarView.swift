@@ -75,6 +75,8 @@ struct MenuBarView: View {
                 }
                 .fixedSize()
                 Spacer()
+                IconButton(systemImage: "captions.bubble", help: "Live transcript window (⇧⌘L)") { LiveWindow.open(openWindow) }
+                IconButton(systemImage: "text.magnifyingglass", help: "Search all meetings (⇧⌘F)") { SearchWindow.open(openWindow) }
                 IconButton(systemImage: "gearshape", help: "Settings") { MurmurWindows.openSettings(openSettings) }
                 IconButton(systemImage: "power", help: "Quit Murmur") { NSApp.terminate(nil) }
             }
@@ -108,7 +110,8 @@ struct MenuBarView: View {
             }
             Spacer(minLength: 0)
             if state.isRecording, let id = state.activeID {
-                IconButton(systemImage: "arrow.up.forward.app", help: "Show the live transcript in the library") { open(id) }
+                IconButton(systemImage: "captions.bubble", help: "Open the live transcript (⇧⌘L)") { LiveWindow.open(openWindow) }
+                IconButton(systemImage: "arrow.up.forward.app", help: "Show this recording in the library") { open(id) }
             }
         }
     }

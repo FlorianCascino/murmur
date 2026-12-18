@@ -83,6 +83,32 @@ struct LlamaClient {
         return true
     }
 
+    /// Vectors for search (OpenAI-style /v1/embeddings). The model must run with --embedding.
+    func embed(_ texts: [String], model: String) async throws -> [[Float]] {
+        var r = request("v1/embeddings")
+        r.httpMethod = "POST"
+        r.timeoutInterval = 300
+        r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        var body: [String: Any] = ["input": texts]
+        if !model.isEmpty { body["model"] = model }
+        r.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, resp): (Data, URLResponse)
+        do { (data, resp) = try await URLSession.shared.data(for: r) } catch { throw ClientError.notRunning(baseURL) }
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        if status >= 400 {
+            let msg = Self.errorMessage(String(decoding: data, as: UTF8.self)) ?? "HTTP \(status)"
+            throw ClientError.server("Embeddings failed: \(msg). Start the embedding model with --embedding.")
+        }
+        let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let items = (obj?["data"] as? [[String: Any]]) ?? []
+        let sorted = items.sorted { ($0["index"] as? Int ?? 0) < ($1["index"] as? Int ?? 0) }
+        let vectors = sorted.compactMap { item -> [Float]? in
+            (item["embedding"] as? [NSNumber])?.map { $0.floatValue }
+        }
+        guard vectors.count == texts.count else { throw ClientError.server("The server returned \(vectors.count) vectors for \(texts.count) passages.") }
+        return vectors
+    }
+
     /// Streams the answer. `onText` gets the visible text so far (reasoning removed).
     func chat(model: String?, system: String, user: String, temperature: Double = 0.3,
               onText: @escaping @MainActor (String) -> Void) async throws -> String {

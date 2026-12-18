@@ -27,6 +27,9 @@ final class AppState {
     var liveLines: [LiveTranscriber.Line] = []
     var liveVolatile: [String: String] = [:]
     var liveStatus = ""
+    /// Names given to voices in the live view ("Speaker 2" -> "Anna").
+    var liveNames: [String: String] = [:]
+    func liveName(_ speaker: String) -> String { liveNames[speaker] ?? speaker }
     /// 0…1 input loudness for the menu bar meter.
     var liveLevel: Float = 0
     /// Per-recording progress text while transcribing or summarizing.
@@ -56,6 +59,10 @@ final class AppState {
             store.save(recordings[i])
         }
         selectedID = recordings.first?.id
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            SearchIndex.shared.schedule(self, delay: 8)
+        }
     }
 
     var isRecording: Bool { activeID != nil }
@@ -68,7 +75,10 @@ final class AppState {
     func update(_ id: UUID, save: Bool = true, _ change: (inout Recording) -> Void) {
         guard let i = recordings.firstIndex(where: { $0.id == id }) else { return }
         change(&recordings[i])
-        if save { store.save(recordings[i]) }
+        if save {
+            store.save(recordings[i])
+            if recordings[i].status == .ready { SearchIndex.shared.schedule(self) }
+        }
     }
 
     func template(for rec: Recording) -> SummaryTemplate {
@@ -100,13 +110,15 @@ final class AppState {
         recordingStart = start
         liveLines = []
         liveVolatile = [:]
+        liveNames = [:]
         liveStatus = SpeechModelsStatus.loadingText
 
         let live = LiveTranscriber()
         live.onChange = { [weak self, weak live] in
             guard let self, let live else { return }
             self.liveLines = live.lines
-            self.liveVolatile = live.volatile
+            self.liveVolatile = Dictionary(live.volatile.map { (live.currentName(for: $0.key), $0.value) },
+                                           uniquingKeysWith: { a, b in a + " " + b })
         }
         self.live = live
 
@@ -477,6 +489,26 @@ final class AppState {
     var client: LlamaClient {
         LlamaClient(baseURL: URL(string: Prefs.serverURL) ?? URL(string: "http://127.0.0.1:8080")!,
                     apiKey: Prefs.apiKey)
+    }
+
+    var embeddingClient: LlamaClient {
+        let custom = Prefs.embeddingServerURL.trimmingCharacters(in: .whitespaces)
+        guard !custom.isEmpty, let url = URL(string: custom) else { return client }
+        return LlamaClient(baseURL: url, apiKey: Prefs.apiKey)
+    }
+
+    /// Checks the embedding model by embedding one sentence.
+    func testEmbeddingModel() async -> String {
+        let model = Prefs.embeddingModel
+        guard !model.isEmpty else { return "Choose an embedding model first." }
+        _ = await connectToServer()
+        do {
+            try await ensureLoaded(model, client: embeddingClient, progressFor: nil)
+            let v = try await embeddingClient.embed(["Murmur test sentence"], model: model)
+            return "Works: \(v.first?.count ?? 0) numbers per passage."
+        } catch {
+            return error.localizedDescription
+        }
     }
 
     var transcriptionClient: LlamaClient {

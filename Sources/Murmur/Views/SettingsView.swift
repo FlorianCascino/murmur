@@ -1,4 +1,5 @@
 import SwiftUI
+import FluidAudio
 
 struct SettingsView: View {
     var body: some View {
@@ -7,6 +8,7 @@ struct SettingsView: View {
             TranscriptionSettings().tabItem { Label("Transcription", systemImage: "waveform.badge.magnifyingglass") }
             TemplateSettings().tabItem { Label("Templates", systemImage: "doc.text") }
             RecordingSettings().tabItem { Label("Recording", systemImage: "mic") }
+            SearchSettings().tabItem { Label("Search", systemImage: "text.magnifyingglass") }
             UpdateSettings().tabItem { Label("Updates", systemImage: "arrow.down.app") }
         }
         .frame(width: 660, height: 520)
@@ -160,6 +162,11 @@ struct RecordingSettings: View {
     @State private var keepAudio = Prefs.keepAudio
     @State private var keepLoaded = Prefs.keepSpeechModelLoaded
     @State private var openAtLaunch = Prefs.openLibraryAtLaunch
+    @State private var liveEngine = Prefs.liveEngine
+    @State private var liveLanguage = Prefs.liveLanguage
+    @State private var separate = Prefs.liveSpeakerSeparation
+    @State private var diarizer = Prefs.liveDiarizer
+    @State private var sharedMic = Prefs.sharedMicrophone
 
     var body: some View {
         Form {
@@ -169,10 +176,33 @@ struct RecordingSettings: View {
                 .onChange(of: keepAudio) { Prefs.keepAudio = keepAudio }
             Text("Off: audio is deleted once the transcript and summary are ready. Transcripts and summaries are always kept.")
                 .font(.caption).foregroundStyle(.secondary)
-            Section("Live speech model") {
-                Text("Live and standard transcripts use NVIDIA Parakeet v3 (25 European languages) through FluidAudio on the Neural Engine. It loads when you press Record and downloads automatically the first time.")
-                    .font(.callout).foregroundStyle(.secondary)
-                Toggle("Keep it loaded between recordings (starts faster, uses memory)", isOn: $keepLoaded)
+            Section("Live transcript") {
+                Picker("Speech model", selection: $liveEngine) {
+                    ForEach(LiveSpeechEngine.allCases) { Text($0.title).tag($0) }
+                }
+                .onChange(of: liveEngine) { Prefs.liveEngine = liveEngine }
+                if liveEngine == .nemotron {
+                    Picker("Language", selection: $liveLanguage) {
+                        Text("Detect automatically").tag("auto")
+                        ForEach(NemotronUnifiedLanguage.allCases.filter { $0 != .auto }, id: \.rawValue) { lang in
+                            Text(Locale.current.localizedString(forLanguageCode: lang.rawValue) ?? lang.rawValue).tag(lang.rawValue)
+                        }
+                    }
+                    .onChange(of: liveLanguage) { Prefs.liveLanguage = liveLanguage }
+                }
+                Toggle("Tell voices apart while recording", isOn: $separate)
+                    .onChange(of: separate) { Prefs.liveSpeakerSeparation = separate }
+                if separate {
+                    Picker("Speaker model", selection: $diarizer) {
+                        ForEach(LiveDiarizerEngine.allCases) { Text($0.title).tag($0) }
+                    }
+                    .onChange(of: diarizer) { Prefs.liveDiarizer = diarizer }
+                    Toggle("Several people share this Mac's microphone (meeting in a room)", isOn: $sharedMic)
+                        .onChange(of: sharedMic) { Prefs.sharedMicrophone = sharedMic }
+                }
+                Text("These models run on the Neural Engine and download from Hugging Face the first time (a few hundred MB). They load when you press Record. The saved transcript is made again after the meeting with Parakeet and the speaker engine of the recording.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Toggle("Keep the speech model loaded between recordings (starts faster, uses memory)", isOn: $keepLoaded)
                     .onChange(of: keepLoaded) { Prefs.keepSpeechModelLoaded = keepLoaded }
             }
             Section("App") {
@@ -338,5 +368,56 @@ struct UpdateSettings: View {
         }
         .formStyle(.grouped)
         .onAppear { updater.check() }
+    }
+}
+
+/// Search across meetings: an embedding model on llama.cpp for search by meaning.
+struct SearchSettings: View {
+    @Environment(AppState.self) private var state
+    @State private var index = SearchIndex.shared
+    @State private var model = Prefs.embeddingModel
+    @State private var serverURL = Prefs.embeddingServerURL
+    @State private var testResult = ""
+    @State private var testing = false
+
+    var body: some View {
+        Form {
+            Section {
+                Picker("Embedding model", selection: $model) {
+                    Text("None (search by words only)").tag("")
+                    ForEach(state.availableModels) { m in Text(ModelLabel.text(m)).tag(m.id) }
+                    if !model.isEmpty, !state.availableModels.contains(where: { $0.id == model }) { Text(model).tag(model) }
+                }
+                .onChange(of: model) { Prefs.embeddingModel = model; testResult = ""; index.schedule(state, delay: 1) }
+                TextField("Server (empty = the summary server)", text: $serverURL)
+                    .onSubmit { Prefs.embeddingServerURL = serverURL }
+                HStack {
+                    Button(testing ? "Testing…" : "Test") {
+                        Prefs.embeddingServerURL = serverURL
+                        testing = true
+                        Task { testResult = await state.testEmbeddingModel(); testing = false }
+                    }
+                    .disabled(testing || model.isEmpty)
+                    Text(testResult).font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                }
+            } header: {
+                Text("Search by meaning")
+            } footer: {
+                Text("Recommended: Qwen3-Embedding-0.6B (GGUF, about 640 MB, multilingual). llama.cpp must run it with --embedding, for example as its own server: llama-server -hf Qwen/Qwen3-Embedding-0.6B-GGUF --embedding --pooling last --port 9932, then enter http://127.0.0.1:9932 above.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Index") {
+                LabeledContent("Status", value: index.status.isEmpty ? "Not built yet" : index.status)
+                HStack {
+                    Button("Update now") { Task { await index.update(state) } }.disabled(index.isIndexing)
+                    Button("Rebuild from scratch") { Task { await index.rebuild(state) } }.disabled(index.isIndexing)
+                    if index.isIndexing { ProgressView().controlSize(.small) }
+                }
+                Text("Meetings are added once their transcript is ready, and updated when you edit a summary or rename a speaker. Everything stays on this Mac.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .task { if state.availableModels.isEmpty { await state.refreshModels() } }
     }
 }

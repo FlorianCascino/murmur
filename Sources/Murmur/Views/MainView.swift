@@ -111,6 +111,7 @@ struct FolderSidebar: View {
 
 struct RecordingListView: View {
     @Environment(AppState.self) private var state
+    @Environment(\.openWindow) private var openWindow
     @State private var importing = false
 
     var body: some View {
@@ -139,6 +140,8 @@ struct RecordingListView: View {
         .navigationTitle(title)
         .toolbar {
             ToolbarItemGroup {
+                Button { SearchWindow.open(openWindow) } label: { Label("Search all meetings", systemImage: "text.magnifyingglass") }
+                    .help("Search or ask across every meeting (⇧⌘F)")
                 Menu {
                     Picker("Sort", selection: $state.sortOrder) {
                         ForEach(AppState.SortOrder.allCases) { Text($0.rawValue).tag($0) }
