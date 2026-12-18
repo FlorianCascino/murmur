@@ -1,0 +1,496 @@
+import AppKit
+import AVFoundation
+import Foundation
+import Observation
+
+@MainActor
+@Observable
+final class AppState {
+    var recordings: [Recording] = []
+    var selectedID: UUID?
+    var templates: [SummaryTemplate] = []
+    var folders: [Folder] = []
+
+    // Library browsing
+    enum LibraryFilter: Hashable { case all, unfiled, folder(UUID) }
+    enum SortOrder: String, CaseIterable, Identifiable {
+        case newest = "Newest first", oldest = "Oldest first", title = "Title", longest = "Longest first"
+        var id: String { rawValue }
+    }
+    var filter: LibraryFilter = .all
+    var sortOrder: SortOrder = .newest
+    var searchText = ""
+
+    // Live recording
+    var activeID: UUID?
+    var recordingStart: Date?
+    var liveLines: [LiveTranscriber.Line] = []
+    var liveVolatile: [String: String] = [:]
+    var liveStatus = ""
+    /// 0…1 input loudness for the menu bar meter.
+    var liveLevel: Float = 0
+    /// Per-recording progress text while transcribing or summarizing.
+    var progress: [UUID: String] = [:]
+    var alert: String?
+
+    // Summary model
+    var availableModels: [LlamaClient.ModelInfo] = []
+    var serverStatus = "Not checked"
+
+    private let store = LibraryStore.shared
+    private var mic: MicRecorder?
+    private var system: SystemAudioRecorder?
+    private var live: LiveTranscriber?
+    private var summaryTasks: [UUID: Task<Void, Never>] = [:]
+
+    init() {
+        recordings = store.loadAll()
+        templates = store.loadTemplates()
+        folders = store.loadFolders()
+        // Anything left mid-way by a crash or quit.
+        for i in recordings.indices where [.recording, .transcribing, .summarizing, .refining].contains(recordings[i].status) {
+            recordings[i].status = recordings[i].segments.isEmpty ? .failed : .ready
+            if recordings[i].segments.isEmpty { recordings[i].errorMessage = "Murmur was closed before this recording finished processing. Use Retranscribe." }
+            store.save(recordings[i])
+        }
+        selectedID = recordings.first?.id
+    }
+
+    var isRecording: Bool { activeID != nil }
+
+    func recording(_ id: UUID?) -> Recording? {
+        guard let id else { return nil }
+        return recordings.first { $0.id == id }
+    }
+
+    func update(_ id: UUID, save: Bool = true, _ change: (inout Recording) -> Void) {
+        guard let i = recordings.firstIndex(where: { $0.id == id }) else { return }
+        change(&recordings[i])
+        if save { store.save(recordings[i]) }
+    }
+
+    func template(for rec: Recording) -> SummaryTemplate {
+        templates.first { $0.id == rec.templateID }
+            ?? templates.first { $0.id == Prefs.defaultTemplateID }
+            ?? SummaryTemplate.builtIns[0]
+    }
+
+    // MARK: - Recording
+
+    func startRecording() async {
+        guard !isRecording else { return }
+        guard await MicRecorder.requestPermission() else {
+            alert = "Murmur needs microphone access. Allow it in System Settings › Privacy & Security › Microphone, then try again."
+            return
+        }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "EEE d MMM, HH:mm"
+        var rec = Recording(title: "Meeting \(formatter.string(from: Date()))")
+        rec.templateID = Prefs.defaultTemplateID
+        rec.keepAudio = Prefs.keepAudio
+        rec.options = Prefs.defaultOptions
+        if case .folder(let f) = filter { rec.folderID = f }
+        recordings.insert(rec, at: 0)
+        store.save(rec)
+        selectedID = rec.id
+        activeID = rec.id
+        let start = Date()
+        recordingStart = start
+        liveLines = []
+        liveVolatile = [:]
+        liveStatus = SpeechModelsStatus.loadingText
+
+        let live = LiveTranscriber()
+        live.onChange = { [weak self, weak live] in
+            guard let self, let live else { return }
+            self.liveLines = live.lines
+            self.liveVolatile = live.volatile
+        }
+        self.live = live
+
+        let mic = MicRecorder()
+        mic.onBuffer = { [weak live, weak self] b in
+            live?.feed(b, from: LiveTranscriber.youLabel)
+            let level = Self.level(b)
+            Task { @MainActor in self?.liveLevel = max(level, (self?.liveLevel ?? 0) * 0.8) }
+        }
+        mic.onFirstBuffer = { [weak self] date in
+            Task { @MainActor in self?.update(rec.id, save: false) { $0.micOffset = date.timeIntervalSince(start); $0.hasMicAudio = true } }
+        }
+        do {
+            try mic.start(writingTo: store.micURL(rec.id))
+            self.mic = mic
+        } catch {
+            alert = "Could not start the microphone: \(error.localizedDescription)"
+            activeID = nil
+            update(rec.id) { $0.status = .failed; $0.errorMessage = error.localizedDescription }
+            return
+        }
+
+        if Prefs.captureSystemAudio {
+            let sys = SystemAudioRecorder()
+            sys.onBuffer = { [weak live] b in live?.feed(b, from: LiveTranscriber.othersLabel) }
+            sys.onFirstBuffer = { [weak self] date in
+                Task { @MainActor in self?.update(rec.id, save: false) { $0.systemOffset = date.timeIntervalSince(start); $0.hasSystemAudio = true } }
+            }
+            do {
+                try sys.start(writingTo: store.systemURL(rec.id))
+                system = sys
+            } catch {
+                liveStatus = "Recording your microphone only. System audio: \(error.localizedDescription)"
+            }
+        }
+
+        // The speech model may need downloading the first time; recording runs meanwhile.
+        Task {
+            do {
+                try await live.start(startDate: start)
+                if self.liveStatus == SpeechModelsStatus.loadingText { self.liveStatus = "" }
+            } catch {
+                self.liveStatus = "Live preview unavailable (\(error.localizedDescription)). The transcript is still made when you stop."
+            }
+        }
+    }
+
+    nonisolated static func level(_ buffer: AVAudioPCMBuffer) -> Float {
+        guard let ch = buffer.floatChannelData, buffer.frameLength > 0 else { return 0 }
+        let n = Int(buffer.frameLength)
+        var sum: Float = 0
+        for i in stride(from: 0, to: n, by: 4) { sum += ch[0][i] * ch[0][i] }
+        let rms = (sum / Float(max(1, n / 4))).squareRoot()
+        return min(1, max(0, (20 * log10(max(rms, 1e-6)) + 55) / 50))
+    }
+
+    func stopRecording() async {
+        guard let id = activeID, let start = recordingStart else { return }
+        mic?.stop(); mic = nil
+        system?.stop(); system = nil
+        let liveText = live?.lines ?? []
+        await live?.stop()
+        live = nil
+        activeID = nil
+        recordingStart = nil
+        liveLevel = 0
+        update(id) {
+            $0.duration = Date().timeIntervalSince(start)
+            $0.status = .transcribing
+        }
+        await transcribe(id, fallback: liveText)
+    }
+
+    // MARK: - Processing
+
+    func transcribe(_ id: UUID, fallback: [LiveTranscriber.Line] = []) async {
+        guard let rec = recording(id) else { return }
+        update(id) { $0.status = .transcribing; $0.errorMessage = nil }
+        let fm = FileManager.default
+        let progressHandler: @Sendable (String) -> Void = { [weak self] text in
+            Task { @MainActor in self?.progress[id] = text }
+        }
+        do {
+            if let imported = rec.importedFileName {
+                let url = store.importedURL(id, ext: (imported as NSString).pathExtension)
+                let segments = try await FinalTranscriber.transcribeFile(url, engine: rec.options.speakerEngine, progress: progressHandler)
+                update(id) { $0.segments = segments; $0.status = .ready }
+            } else {
+                let micURL = store.micURL(id), sysURL = store.systemURL(id)
+                let out = try await FinalTranscriber.transcribeRecording(
+                    mic: fm.fileExists(atPath: micURL.path) ? micURL : nil, micOffset: rec.micOffset,
+                    system: fm.fileExists(atPath: sysURL.path) && rec.hasSystemAudio ? sysURL : nil, systemOffset: rec.systemOffset,
+                    engine: rec.options.speakerEngine,
+                    progress: progressHandler)
+                update(id) {
+                    $0.segments = out.segments
+                    $0.micSpeechRanges = out.micSpeech.map { [$0.lowerBound, $0.upperBound] }
+                    $0.status = .ready
+                }
+            }
+        } catch {
+            let backup = fallback.map { TranscriptSegment(speaker: $0.speaker, start: $0.start, end: $0.start, text: $0.text) }
+            update(id) {
+                $0.segments = backup
+                $0.status = backup.isEmpty ? .failed : .ready
+                $0.errorMessage = "Transcription failed: \(error.localizedDescription)" + (backup.isEmpty ? "" : " Showing the live preview instead.")
+            }
+        }
+        progress[id] = nil
+
+        guard let done = recording(id), !done.segments.isEmpty else { return }
+        if done.options.accuratePass {
+            await refine(id, thenSummarize: Prefs.autoSummarize)
+            return
+        }
+        releaseSpeechModelsIfIdle()
+        if Prefs.autoSummarize { summarize(id) }
+        else if !done.keepAudio { store.deleteAudio(id) }
+    }
+
+    /// The accurate after-meeting pass on the llama.cpp audio model.
+    func refine(_ id: UUID, thenSummarize: Bool = false) async {
+        guard let rec = recording(id) else { return }
+        let fm = FileManager.default
+        var tracks: [(url: URL, offset: TimeInterval)] = []
+        if let imported = rec.importedFileName {
+            tracks = [(store.importedURL(id, ext: (imported as NSString).pathExtension), 0)]
+        } else {
+            let micURL = store.micURL(id), sysURL = store.systemURL(id)
+            if fm.fileExists(atPath: micURL.path) { tracks.append((micURL, rec.micOffset)) }
+            if fm.fileExists(atPath: sysURL.path), rec.hasSystemAudio { tracks.append((sysURL, rec.systemOffset)) }
+        }
+        guard !tracks.isEmpty else {
+            update(id) { $0.errorMessage = "The audio of this recording was deleted, so the accurate pass can't run." }
+            return
+        }
+        update(id) { $0.status = .refining; $0.errorMessage = nil }
+        let progressHandler: @Sendable (String) -> Void = { [weak self] text in
+            Task { @MainActor in self?.progress[id] = text }
+        }
+        let model = Prefs.transcriptionModel.isEmpty ? nil : Prefs.transcriptionModel
+        let worker = AccurateTranscriber(client: transcriptionClient, model: model,
+                                         maxMinutesPerRequest: Prefs.maxMinutesPerRequest, context: rec.notes)
+        do {
+            let segments = try await worker.transcribe(tracks: tracks, micSpeech: rec.micSpeech, progress: progressHandler)
+            update(id) {
+                $0.accurateSegments = segments.isEmpty ? nil : segments
+                $0.accurateModel = model ?? "audio model"
+                $0.preferredVersion = .accurate
+                $0.status = .ready
+                if segments.isEmpty { $0.errorMessage = "The audio model returned an empty transcript; keeping the standard one." }
+            }
+        } catch {
+            update(id) { $0.status = .ready; $0.errorMessage = "Accurate pass failed: \(error.localizedDescription) The standard transcript is kept." }
+        }
+        progress[id] = nil
+        releaseSpeechModelsIfIdle()
+        if thenSummarize { summarize(id) }
+        else if let r = recording(id), !r.keepAudio, r.importedFileName == nil { store.deleteAudio(id) }
+    }
+
+    private func releaseSpeechModelsIfIdle() {
+        guard !Prefs.keepSpeechModelLoaded, !isRecording,
+              !recordings.contains(where: { $0.status == .transcribing }) else { return }
+        Task { await SpeechModels.shared.unload() }
+    }
+
+    func summarize(_ id: UUID, template: SummaryTemplate? = nil) {
+        guard let rec = recording(id), !rec.activeSegments.isEmpty else { return }
+        let tpl = template ?? self.template(for: rec)
+        summaryTasks[id]?.cancel()
+        update(id) { $0.status = .summarizing; $0.templateID = tpl.id; $0.errorMessage = nil; $0.summary = "" }
+        progress[id] = "Writing the summary…"
+        let summarizer = Summarizer(client: client, model: Prefs.model.isEmpty ? nil : Prefs.model,
+                                    maxCharsPerRequest: Prefs.maxCharsPerRequest)
+        summaryTasks[id] = Task {
+            do {
+                let text = try await summarizer.summarize(recording: rec, template: tpl) { [weak self] partial in
+                    self?.update(id, save: false) { $0.summary = partial }
+                }
+                update(id) { $0.summary = text; $0.summaryModel = Prefs.model; $0.status = .ready }
+            } catch is CancellationError {
+                update(id) { $0.status = .ready }
+            } catch {
+                update(id) { $0.status = .ready; $0.errorMessage = "Summary failed: \(error.localizedDescription)" }
+            }
+            progress[id] = nil
+            summaryTasks[id] = nil
+            if let r = recording(id), !r.keepAudio, r.importedFileName == nil { store.deleteAudio(id) }
+        }
+    }
+
+    func cancelSummary(_ id: UUID) { summaryTasks[id]?.cancel() }
+
+    func importAudio(_ url: URL) {
+        var rec = Recording(title: url.deletingPathExtension().lastPathComponent)
+        rec.importedFileName = url.lastPathComponent
+        rec.templateID = Prefs.defaultTemplateID
+        rec.options = Prefs.defaultOptions
+        if case .folder(let f) = filter { rec.folderID = f }
+        rec.status = .transcribing
+        let dest = store.importedURL(rec.id, ext: url.pathExtension)
+        do {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            try FileManager.default.copyItem(at: url, to: dest)
+        } catch {
+            alert = "Could not import \(url.lastPathComponent): \(error.localizedDescription)"
+            return
+        }
+        if let file = try? AVAudioFile(forReading: dest) {
+            rec.duration = Double(file.length) / file.fileFormat.sampleRate
+        }
+        recordings.insert(rec, at: 0)
+        store.save(rec)
+        selectedID = rec.id
+        Task { await transcribe(rec.id) }
+    }
+
+    // MARK: - Library actions
+
+    func delete(_ id: UUID) {
+        summaryTasks[id]?.cancel()
+        store.delete(id)
+        recordings.removeAll { $0.id == id }
+        if selectedID == id { selectedID = recordings.first?.id }
+    }
+
+    func deleteAudio(_ id: UUID) {
+        store.deleteAudio(id)
+        update(id) { $0.keepAudio = false; $0.hasMicAudio = false; $0.hasSystemAudio = false }
+    }
+
+    func hasAudio(_ id: UUID) -> Bool { !store.audioFiles(id).isEmpty }
+
+    func renameSpeaker(_ id: UUID, from old: String, to new: String) {
+        let name = new.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty, name != old else { return }
+        update(id) { rec in
+            for i in rec.segments.indices where rec.segments[i].speaker == old { rec.segments[i].speaker = name }
+            if var a = rec.accurateSegments {
+                for i in a.indices where a[i].speaker == old { a[i].speaker = name }
+                rec.accurateSegments = a
+            }
+        }
+    }
+
+    func revealInFinder(_ id: UUID) {
+        NSWorkspace.shared.activateFileViewerSelecting([store.folder(for: id)])
+    }
+
+    // MARK: - Folders and browsing
+
+    var visibleRecordings: [Recording] {
+        var list = recordings
+        switch filter {
+        case .all: break
+        case .unfiled: list = list.filter { $0.folderID == nil }
+        case .folder(let f): list = list.filter { $0.folderID == f }
+        }
+        let q = searchText.trimmingCharacters(in: .whitespaces)
+        if !q.isEmpty {
+            list = list.filter { r in
+                r.title.localizedCaseInsensitiveContains(q) || r.summary.localizedCaseInsensitiveContains(q)
+                    || r.notes.localizedCaseInsensitiveContains(q)
+                    || r.activeSegments.contains { $0.text.localizedCaseInsensitiveContains(q) }
+            }
+        }
+        switch sortOrder {
+        case .newest: list.sort { $0.createdAt > $1.createdAt }
+        case .oldest: list.sort { $0.createdAt < $1.createdAt }
+        case .title: list.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        case .longest: list.sort { $0.duration > $1.duration }
+        }
+        return list
+    }
+
+    func count(in folder: UUID?) -> Int { recordings.filter { $0.folderID == folder }.count }
+
+    @discardableResult
+    func createFolder(named name: String = "New folder") -> Folder {
+        let f = Folder(name: name)
+        folders.append(f)
+        store.saveFolders(folders)
+        return f
+    }
+
+    func renameFolder(_ id: UUID, to name: String) {
+        guard let i = folders.firstIndex(where: { $0.id == id }), !name.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        folders[i].name = name
+        store.saveFolders(folders)
+    }
+
+    /// Deleting a folder keeps its recordings; they become unfiled.
+    func deleteFolder(_ id: UUID) {
+        folders.removeAll { $0.id == id }
+        store.saveFolders(folders)
+        for r in recordings where r.folderID == id { update(r.id) { $0.folderID = nil } }
+        if filter == .folder(id) { filter = .all }
+    }
+
+    func move(_ ids: [UUID], to folder: UUID?) {
+        for id in ids { update(id) { $0.folderID = folder } }
+    }
+
+    func setOptions(_ id: UUID, _ change: (inout ProcessingOptions) -> Void) {
+        update(id) { change(&$0.options) }
+    }
+
+    // MARK: - Templates
+
+    func saveTemplate(_ t: SummaryTemplate) {
+        if let i = templates.firstIndex(where: { $0.id == t.id }) { templates[i] = t } else { templates.append(t) }
+        store.saveTemplates(templates)
+    }
+
+    func deleteTemplate(_ t: SummaryTemplate) {
+        guard !t.isBuiltIn else { return }
+        templates.removeAll { $0.id == t.id }
+        store.saveTemplates(templates)
+    }
+
+    func resetTemplate(_ t: SummaryTemplate) {
+        guard let original = SummaryTemplate.builtIns.first(where: { $0.id == t.id }) else { return }
+        saveTemplate(original)
+    }
+
+    // MARK: - llama.cpp server
+
+    var client: LlamaClient {
+        LlamaClient(baseURL: URL(string: Prefs.serverURL) ?? URL(string: "http://127.0.0.1:8080")!,
+                    apiKey: Prefs.apiKey)
+    }
+
+    var transcriptionClient: LlamaClient {
+        let custom = Prefs.transcriptionServerURL.trimmingCharacters(in: .whitespaces)
+        guard !custom.isEmpty, let url = URL(string: custom) else { return client }
+        return LlamaClient(baseURL: url, apiKey: Prefs.apiKey)
+    }
+
+    /// Checks that the audio model answers, with one second of silence.
+    func testTranscriptionModel() async -> String {
+        let model = Prefs.transcriptionModel.isEmpty ? nil : Prefs.transcriptionModel
+        let wav = AccurateTranscriber.wavData([Float](repeating: 0, count: AccurateTranscriber.sampleRate))
+        do {
+            _ = try await transcriptionClient.transcribe(wav: wav, model: model, prompt: "Transcribe audio to text")
+            return "OK: \(model ?? "the server's model") accepted audio."
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    func refreshModels() async {
+        serverStatus = "Checking…"
+        do {
+            availableModels = try await client.listModels()
+            serverStatus = availableModels.isEmpty ? "Connected, but the server lists no models" : "Connected · \(availableModels.count) model(s)"
+            if Prefs.model.isEmpty || !availableModels.contains(where: { $0.id == Prefs.model }),
+               let first = availableModels.first {
+                Prefs.model = first.id
+            }
+        } catch {
+            availableModels = []
+            serverStatus = error.localizedDescription
+        }
+    }
+
+    func startLlamaService() async {
+        let binary = Prefs.llamaBinary
+        guard FileManager.default.isExecutableFile(atPath: binary) else {
+            serverStatus = "llama.cpp was not found at \(binary.isEmpty ? "the usual places" : binary). Set its path below."
+            return
+        }
+        serverStatus = "Starting llama.cpp…"
+        do {
+            if let url = try await LlamaService.start(binary: binary) {
+                Prefs.serverURL = url.absoluteString
+            }
+            try? await Task.sleep(for: .seconds(1))
+            await refreshModels()
+        } catch {
+            serverStatus = "Could not start llama.cpp: \(error.localizedDescription)"
+        }
+    }
+}
+
+enum SpeechModelsStatus {
+    static let loadingText = "Loading the speech model (the first time it downloads from Hugging Face)…"
+}

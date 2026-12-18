@@ -1,0 +1,23 @@
+name: Build Murmur
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          sudo xcode-select -s /Applications/Xcode_16.4.app || true
+          swift --version
+      - name: Build app
+        run: bash build-app.sh release 2>&1 | grep -v "warning:" | tail -200
+        shell: bash -o pipefail {0}
+      - name: Zip app
+        run: cd dist && ditto -c -k --keepParent Murmur.app Murmur.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Murmur
+          path: dist/Murmur.zip

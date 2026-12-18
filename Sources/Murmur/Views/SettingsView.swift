@@ -1,0 +1,255 @@
+import SwiftUI
+
+struct SettingsView: View {
+    var body: some View {
+        TabView {
+            ModelSettings().tabItem { Label("Summary model", systemImage: "cpu") }
+            TranscriptionSettings().tabItem { Label("Transcription", systemImage: "waveform.badge.magnifyingglass") }
+            TemplateSettings().tabItem { Label("Templates", systemImage: "doc.text") }
+            RecordingSettings().tabItem { Label("Recording", systemImage: "mic") }
+        }
+        .frame(width: 660, height: 520)
+    }
+}
+
+struct ModelSettings: View {
+    @Environment(AppState.self) private var state
+    @State private var serverURL = Prefs.serverURL
+    @State private var apiKey = Prefs.apiKey
+    @State private var model = Prefs.model
+    @State private var binary = Prefs.llamaBinary
+    @State private var maxChars = Prefs.maxCharsPerRequest
+    @State private var autoSummarize = Prefs.autoSummarize
+
+    var body: some View {
+        Form {
+            Section {
+                LabeledContent("Status") {
+                    Text(state.serverStatus).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+                TextField("Server address", text: $serverURL)
+                    .onSubmit { Prefs.serverURL = serverURL; Task { await state.refreshModels() } }
+                SecureField("API key (only if your server needs one)", text: $apiKey)
+                    .onChange(of: apiKey) { Prefs.apiKey = apiKey }
+                HStack {
+                    Button("Connect") { Prefs.serverURL = serverURL; Task { await state.refreshModels() } }
+                    Button("Start llama.cpp service") {
+                        Prefs.llamaBinary = binary
+                        Task {
+                            await state.startLlamaService()
+                            serverURL = Prefs.serverURL
+                            model = Prefs.model
+                        }
+                    }
+                    .disabled(binary.isEmpty)
+                }
+            } header: {
+                Text("llama.cpp server")
+            } footer: {
+                Text("Murmur sends transcripts to the llama.cpp server on this Mac (OpenAI-compatible API). Nothing leaves your machine as long as the address is local.")
+            }
+
+            Section("Model") {
+                if state.availableModels.isEmpty {
+                    TextField("Model name (as the server knows it)", text: $model)
+                        .onSubmit { Prefs.model = model }
+                } else {
+                    Picker("Model", selection: $model) {
+                        ForEach(state.availableModels) { m in
+                            Text(m.status.map { "\(m.id)  (\($0))" } ?? m.id).tag(m.id)
+                        }
+                    }
+                    .onChange(of: model) { Prefs.model = model }
+                }
+                Stepper(value: $maxChars, in: 8_000...400_000, step: 8_000) {
+                    LabeledContent("Transcript per request", value: "\(maxChars / 1000)k characters (≈ \(maxChars / 4000)k tokens)")
+                }
+                .onChange(of: maxChars) { Prefs.maxCharsPerRequest = maxChars }
+                Text("Longer recordings are summarized in parts first. Keep this below your model's context size.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Toggle("Summarize automatically after each recording", isOn: $autoSummarize)
+                    .onChange(of: autoSummarize) { Prefs.autoSummarize = autoSummarize }
+            }
+
+            Section("llama.cpp program") {
+                TextField("Path to the llama command", text: $binary)
+                    .onSubmit { Prefs.llamaBinary = binary }
+                Text("Used by “Start llama.cpp service” (runs `llama service start`). Found automatically in ~/.llama-app or Homebrew.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear { model = Prefs.model }
+        .onChange(of: state.availableModels) { model = Prefs.model }
+    }
+}
+
+struct TemplateSettings: View {
+    @Environment(AppState.self) private var state
+    @State private var selection: UUID?
+    @State private var draft: SummaryTemplate?
+    @State private var defaultID = Prefs.defaultTemplateID
+
+    var body: some View {
+        HSplitView {
+            VStack(spacing: 0) {
+                List(selection: $selection) {
+                    ForEach(state.templates) { t in
+                        HStack {
+                            Text(t.name)
+                            if t.id == defaultID { Text("default").font(.caption).foregroundStyle(.secondary) }
+                        }
+                        .tag(t.id)
+                    }
+                }
+                HStack {
+                    Button {
+                        let t = SummaryTemplate(id: UUID(), name: "New template", instructions: "Write notes with these sections:\n## …")
+                        state.saveTemplate(t)
+                        selection = t.id
+                    } label: { Image(systemName: "plus") }
+                    Button {
+                        if let d = draft { state.deleteTemplate(d); selection = nil }
+                    } label: { Image(systemName: "minus") }
+                        .disabled(draft?.isBuiltIn ?? true)
+                    Spacer()
+                }
+                .buttonStyle(.borderless)
+                .padding(6)
+            }
+            .frame(minWidth: 170, maxWidth: 200)
+
+            if let binding = Binding($draft) {
+                Form {
+                    TextField("Name", text: binding.name)
+                    Text("Instructions for the model").font(.caption).foregroundStyle(.secondary)
+                    TextEditor(text: binding.instructions).font(.body.monospaced()).frame(minHeight: 240)
+                    HStack {
+                        Button("Save") { state.saveTemplate(binding.wrappedValue) }.keyboardShortcut(.defaultAction)
+                        if binding.wrappedValue.isBuiltIn {
+                            Button("Reset to original") {
+                                state.resetTemplate(binding.wrappedValue)
+                                draft = state.templates.first { $0.id == binding.wrappedValue.id }
+                            }
+                        }
+                        Spacer()
+                        Button("Use for new recordings") {
+                            Prefs.defaultTemplateID = binding.wrappedValue.id
+                            defaultID = binding.wrappedValue.id
+                        }
+                        .disabled(defaultID == binding.wrappedValue.id)
+                    }
+                }
+                .padding()
+            } else {
+                Text("Choose a template to edit it.").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .onChange(of: selection) { draft = state.templates.first { $0.id == selection } }
+    }
+}
+
+struct RecordingSettings: View {
+    @State private var system = Prefs.captureSystemAudio
+    @State private var keepAudio = Prefs.keepAudio
+    @State private var keepLoaded = Prefs.keepSpeechModelLoaded
+    @State private var openAtLaunch = Prefs.openLibraryAtLaunch
+
+    var body: some View {
+        Form {
+            Toggle("Capture system audio (the other people on a call)", isOn: $system)
+                .onChange(of: system) { Prefs.captureSystemAudio = system }
+            Toggle("Keep audio files after transcribing", isOn: $keepAudio)
+                .onChange(of: keepAudio) { Prefs.keepAudio = keepAudio }
+            Text("Off: audio is deleted once the transcript and summary are ready. Transcripts and summaries are always kept.")
+                .font(.caption).foregroundStyle(.secondary)
+            Section("Live speech model") {
+                Text("Live and standard transcripts use NVIDIA Parakeet v3 (25 European languages) through FluidAudio on the Neural Engine. It loads when you press Record and downloads automatically the first time.")
+                    .font(.callout).foregroundStyle(.secondary)
+                Toggle("Keep it loaded between recordings (starts faster, uses memory)", isOn: $keepLoaded)
+                    .onChange(of: keepLoaded) { Prefs.keepSpeechModelLoaded = keepLoaded }
+            }
+            Section("App") {
+                Toggle("Open the library window when Murmur starts", isOn: $openAtLaunch)
+                    .onChange(of: openAtLaunch) { Prefs.openLibraryAtLaunch = openAtLaunch }
+                Text("Murmur lives in the menu bar; the library opens from there.").font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Storage") {
+                Button("Open data folder") { NSWorkspace.shared.open(LibraryStore.shared.root) }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+/// The optional accurate pass: an audio model (e.g. Nemotron 3.5 Transcribe) on llama.cpp.
+struct TranscriptionSettings: View {
+    @Environment(AppState.self) private var state
+    @State private var model = Prefs.transcriptionModel
+    @State private var serverURL = Prefs.transcriptionServerURL
+    @State private var maxMinutes = Prefs.maxMinutesPerRequest
+    @State private var accurate = Prefs.defaultAccuratePass
+    @State private var engine = Prefs.defaultSpeakerEngine
+    @State private var testResult = ""
+    @State private var testing = false
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Run the accurate pass on new recordings", isOn: $accurate)
+                    .onChange(of: accurate) { Prefs.defaultAccuratePass = accurate }
+                Picker("Speaker separation (standard pass)", selection: $engine) {
+                    ForEach(SpeakerEngine.allCases) { Text($0.title).tag($0) }
+                }
+                .onChange(of: engine) { Prefs.defaultSpeakerEngine = engine }
+            } header: {
+                Text("Defaults for new recordings")
+            } footer: {
+                Text("Each recording can change these under Processing in the library.")
+            }
+
+            Section {
+                if state.availableModels.isEmpty {
+                    TextField("Audio model name (as the server knows it)", text: $model)
+                        .onSubmit { Prefs.transcriptionModel = model }
+                } else {
+                    Picker("Audio model", selection: $model) {
+                        Text("Choose…").tag("")
+                        ForEach(state.availableModels) { m in Text(m.id).tag(m.id) }
+                        if !model.isEmpty && !state.availableModels.contains(where: { $0.id == model }) {
+                            Text(model).tag(model)
+                        }
+                    }
+                    .onChange(of: model) { Prefs.transcriptionModel = model }
+                }
+                TextField("Server address (empty = same as Summary model)", text: $serverURL)
+                    .onSubmit { Prefs.transcriptionServerURL = serverURL }
+                Stepper(value: $maxMinutes, in: 5...60, step: 5) {
+                    LabeledContent("Audio per request", value: "\(maxMinutes) min")
+                }
+                .onChange(of: maxMinutes) { Prefs.maxMinutesPerRequest = maxMinutes }
+                HStack {
+                    Button(testing ? "Testing…" : "Test connection") {
+                        Prefs.transcriptionModel = model
+                        Prefs.transcriptionServerURL = serverURL
+                        testing = true
+                        Task { testResult = await state.testTranscriptionModel(); testing = false }
+                    }
+                    .disabled(testing)
+                    Button("Refresh model list") { Task { await state.refreshModels() } }
+                }
+                if !testResult.isEmpty {
+                    Text(testResult).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+            } header: {
+                Text("Accurate pass (audio model on llama.cpp)")
+            } footer: {
+                Text("""
+                After the meeting, Murmur sends the full audio to this model through the server's /v1/audio/transcriptions endpoint and asks for a transcript with speakers. Made for NVIDIA Nemotron 3.5 Transcribe; Qwen3-ASR and VibeVoice-ASR work too. The server must load the model with its audio projector (mmproj), e.g. `llama service start` with the model in your Hugging Face cache, or `llama-server -m model.gguf --mmproj mmproj.gguf`. Longer meetings are sent in parts; speaker numbers can restart between parts.
+                """)
+            }
+        }
+        .formStyle(.grouped)
+        .onChange(of: state.availableModels) { model = Prefs.transcriptionModel }
+    }
+}

@@ -1,0 +1,60 @@
+import SwiftUI
+
+@main
+struct MurmurApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @State private var state = AppState()
+
+    var body: some Scene {
+        MenuBarExtra {
+            MenuBarView().environment(state)
+        } label: {
+            Image(systemName: state.isRecording ? "record.circle.fill" : "waveform")
+                .symbolRenderingMode(state.isRecording ? .multicolor : .monochrome)
+        }
+        .menuBarExtraStyle(.window)
+
+        Window("Murmur Library", id: "main") {
+            MainView()
+                .environment(state)
+                .frame(minWidth: 1000, minHeight: 600)
+                .task { await state.refreshModels() }
+        }
+        .commands {
+            CommandGroup(after: .newItem) {
+                Button(state.isRecording ? "Stop Recording" : "New Recording") {
+                    Task { state.isRecording ? await state.stopRecording() : await state.startRecording() }
+                }
+                .keyboardShortcut("r", modifiers: [.command, .shift])
+                Button("New Folder") { state.createFolder() }
+                    .keyboardShortcut("n", modifiers: [.command, .shift])
+            }
+        }
+
+        Settings {
+            SettingsView().environment(state)
+        }
+    }
+}
+
+/// Murmur is a menu bar app: no Dock icon unless the library window is open.
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(Prefs.openLibraryAtLaunch ? .regular : .accessory)
+        if !Prefs.openLibraryAtLaunch {
+            // SwiftUI opens the library window at launch; close it so only the menu bar item remains.
+            DispatchQueue.main.async {
+                for w in NSApp.windows where w.identifier?.rawValue.contains("main") == true { w.close() }
+            }
+        }
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { note in
+            guard let w = note.object as? NSWindow, w.identifier?.rawValue.contains("main") == true else { return }
+            DispatchQueue.main.async {
+                let otherOpen = NSApp.windows.contains { $0 !== w && $0.isVisible && $0.identifier?.rawValue.contains("main") == true }
+                if !otherOpen { NSApp.setActivationPolicy(.accessory) }
+            }
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+}
