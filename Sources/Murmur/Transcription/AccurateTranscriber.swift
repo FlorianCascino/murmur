@@ -152,15 +152,21 @@ enum TranscriptParser {
         } else {
             // Put every speaker label on its own line, also when a model runs turns together
             // ("… right. Speaker 2: Yes, …").
-            let marker = #"\s+(?=(\[?\(?\d{1,2}:\d{2}(:\d{2})?\]?\)?\s*)?(\*\*)?(Speaker|SPEAKER|Spreker|spk)[ _]?\d+(\*\*)?\s*[:\-–])"#
+            let marker = #"(?<![\]\)\d])\s+(?=(\[?\(?\d{1,2}:\d{2}(:\d{2})?\]?\)?\s*)?(\*\*)?(Speaker|SPEAKER|Spreker|spk)[ _]?\d+(\*\*)?\s*[:\-–])"#
             let zeroBased = cleaned.range(of: #"(Speaker|SPEAKER|Spreker|spk)[ _]?0+\b"#, options: .regularExpression) != nil
             let split = cleaned.replacingOccurrences(of: marker, with: "\n", options: .regularExpression)
+            var pendingTime: TimeInterval?
             for raw in split.components(separatedBy: .newlines) {
                 var line = raw.trimmingCharacters(in: .whitespaces)
                 guard !line.isEmpty else { continue }
+                if let (t, rest) = leadingTime(line), rest.trimmingCharacters(in: .whitespaces).isEmpty {
+                    pendingTime = t   // a time on its own line belongs to the next turn
+                    continue
+                }
                 line = line.replacingOccurrences(of: "**", with: "")
                 if line.hasPrefix("- ") { line.removeFirst(2) }
-                var time: TimeInterval?
+                var time: TimeInterval? = pendingTime
+                pendingTime = nil
                 if let (t, rest) = leadingTime(line) { time = t; line = rest }
                 var speaker: String?
                 if let r = line.range(of: #"^\[?(Speaker|SPEAKER|Spreker|spk)[ _]?(\d+)\]?\s*[:\-–]\s*"#, options: .regularExpression) {
