@@ -20,20 +20,22 @@ jobs:
         run: swift test 2>&1 | grep -vE "warning:|^\[[0-9]+/[0-9]+\]" | tail -80
         shell: bash -o pipefail {0}
       - name: Build app
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
         run: bash build-app.sh release 2>&1 | grep -v "warning:" | tail -200
         shell: bash -o pipefail {0}
       - name: Zip app
-        run: cd dist && ditto -c -k --keepParent Murmur.app Murmur.zip
+        run: cd dist && ditto -c -k --keepParent Murmur.app "Murmur-build-${{ github.run_number }}.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: Murmur
-          path: dist/Murmur.zip
+          path: dist/Murmur-build-*.zip
       - name: Publish as a release
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "build-${{ github.run_number }}" dist/Murmur.zip \
+          gh release create "build-${{ github.run_number }}" "dist/Murmur-build-${{ github.run_number }}.zip" \
             --title "Murmur build ${{ github.run_number }}" \
-            --notes "Built from ${{ github.sha }}. Unzip and move Murmur.app to Applications." \
+            --notes "Built from ${{ github.sha }}. Drop the zip in the Murmur updates folder; Murmur offers to install it." \
             --latest

@@ -55,6 +55,25 @@ struct MenuBarView: View {
                 }
             }
 
+            if Updater.shared.available != nil || Updater.shared.isOutsideInstallLocation, !state.isRecording {
+                Button { Updater.shared.install() } label: {
+                    HStack {
+                        Image(systemName: "arrow.down.app.fill").foregroundStyle(Theme.accent)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(Updater.shared.available.map { "Install build \($0.build)" } ?? "Move Murmur to Applications").font(.callout.weight(.medium))
+                            Text(Updater.shared.isInstalling ? Updater.shared.status : "Replaces this version and removes old copies")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                    }
+                    .padding(10)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .glassSurface(14)
+                .disabled(Updater.shared.isInstalling)
+            }
+
             HStack(spacing: 8) {
                 Button { open(nil) } label: { Label("Open library", systemImage: "rectangle.stack") }
                     .glassButton()
@@ -71,7 +90,7 @@ struct MenuBarView: View {
         .padding(16)
         .frame(width: 340)
         .tint(Theme.accent)
-        .task { if state.availableModels.isEmpty { await state.refreshModels() }; summaryModel = Prefs.model; audioModel = Prefs.transcriptionModel }
+        .task { Updater.shared.check(); if state.availableModels.isEmpty { await state.refreshModels() }; summaryModel = Prefs.model; audioModel = Prefs.transcriptionModel }
     }
 
     /// The orb and what it is doing.

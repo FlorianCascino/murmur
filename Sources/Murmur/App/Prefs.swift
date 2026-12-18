@@ -72,6 +72,20 @@ enum Prefs {
         get { d.bool(forKey: "openLibraryAtLaunch") }
         set { d.set(newValue, forKey: "openLibraryAtLaunch") }
     }
+    /// Where new builds (Murmur-build-N.zip) are dropped.
+    static var updatesFolder: String {
+        get { d.string(forKey: "updatesFolder") ?? (NSHomeDirectory() + "/Office projects/2612 Transcriber/Updates") }
+        set { d.set(newValue, forKey: "updatesFolder") }
+    }
+    /// Where Murmur installs itself; each update replaces the app here.
+    static var installPath: String {
+        get {
+            if let p = d.string(forKey: "installPath") { return p }
+            return FileManager.default.isWritableFile(atPath: "/Applications")
+                ? "/Applications/Murmur.app" : NSHomeDirectory() + "/Applications/Murmur.app"
+        }
+        set { d.set(newValue, forKey: "installPath") }
+    }
     static var defaultOptions: ProcessingOptions {
         ProcessingOptions(accuratePass: defaultAccuratePass, speakerEngine: defaultSpeakerEngine)
     }

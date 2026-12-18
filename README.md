@@ -47,3 +47,7 @@ open dist/Murmur.app
    cache and loads the one you pick on demand.
 
 Set **Transcript per request** below your model's context size (about 4 characters per token).
+
+## Updating
+
+Each build on `main` is published as a release with `Murmur-build-N.zip`. Put that zip in the updates folder (default `~/Office projects/2612 Transcriber/Updates`, changeable under Settings → Updates). Murmur notices it within a few minutes, or when you open the menu bar panel, and shows **Install build N**. Installing quits Murmur, replaces the app at the install location (default `/Applications/Murmur.app`), deletes the zip and any older copies (`Murmur.app`, `Murmur versie N` folders next to the updates folder), and opens the new build. Recordings and settings are not touched.

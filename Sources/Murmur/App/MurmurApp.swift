@@ -42,6 +42,7 @@ struct MurmurApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(Prefs.openLibraryAtLaunch ? .regular : .accessory)
+        Task { @MainActor in Updater.shared.start() }
         if !Prefs.openLibraryAtLaunch {
             // SwiftUI opens the library window at launch; close it so only the menu bar item remains.
             DispatchQueue.main.async {

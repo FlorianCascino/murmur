@@ -7,6 +7,7 @@ struct SettingsView: View {
             TranscriptionSettings().tabItem { Label("Transcription", systemImage: "waveform.badge.magnifyingglass") }
             TemplateSettings().tabItem { Label("Templates", systemImage: "doc.text") }
             RecordingSettings().tabItem { Label("Recording", systemImage: "mic") }
+            UpdateSettings().tabItem { Label("Updates", systemImage: "arrow.down.app") }
         }
         .frame(width: 660, height: 520)
     }
@@ -267,5 +268,63 @@ enum ModelLabel {
         if markAudio && m.acceptsAudio { t += "  🎙" }
         if let s = m.status { t += "  (\(s))" }
         return t
+    }
+}
+
+/// New builds: where they come from, where Murmur lives, and cleaning up old copies.
+struct UpdateSettings: View {
+    @Environment(AppState.self) private var state
+    @State private var updater = Updater.shared
+    @State private var folder = Prefs.updatesFolder
+    @State private var installPath = Prefs.installPath
+
+    var body: some View {
+        Form {
+            Section {
+                LabeledContent("This copy", value: "Build \(Updater.currentBuild)")
+                LabeledContent("Running from", value: updater.runningURL.path)
+                if let a = updater.available {
+                    HStack {
+                        Text("Build \(a.build) is ready")
+                        Spacer()
+                        Button("Install and restart") { updater.install() }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(updater.isInstalling || state.isRecording)
+                    }
+                } else if updater.isOutsideInstallLocation {
+                    HStack {
+                        Text("Murmur is not in its install location yet")
+                        Spacer()
+                        Button("Move there and restart") { updater.install() }
+                            .disabled(updater.isInstalling || state.isRecording)
+                    }
+                }
+                HStack {
+                    Text(updater.status).font(.callout).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Check now") { updater.check() }
+                }
+            } footer: {
+                Text("Installing replaces the app at the install location, then deletes the zip and older copies of Murmur. Your recordings, templates and settings are kept.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Locations") {
+                TextField("Updates folder", text: $folder)
+                    .onSubmit { Prefs.updatesFolder = folder; updater.check() }
+                TextField("Install location", text: $installPath)
+                    .onSubmit { Prefs.installPath = installPath; updater.check() }
+            }
+            Section("Old copies") {
+                if updater.oldCopies.isEmpty {
+                    Text("None found.").foregroundStyle(.secondary)
+                } else {
+                    ForEach(updater.oldCopies, id: \.self) { Text($0.path).font(.callout).lineLimit(1).truncationMode(.middle) }
+                    Button("Remove old copies") { updater.removeOldCopies() }
+                        .disabled(updater.oldCopies.allSatisfy { $0 == updater.runningURL })
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear { updater.check() }
     }
 }
