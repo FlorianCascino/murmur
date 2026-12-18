@@ -2,6 +2,8 @@ name: Build Murmur
 on:
   push:
   workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: macos-15
@@ -21,3 +23,12 @@ jobs:
         with:
           name: Murmur
           path: dist/Murmur.zip
+      - name: Publish as a release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "build-${{ github.run_number }}" dist/Murmur.zip \
+            --title "Murmur build ${{ github.run_number }}" \
+            --notes "Built from ${{ github.sha }}. Unzip and move Murmur.app to Applications." \
+            --latest
