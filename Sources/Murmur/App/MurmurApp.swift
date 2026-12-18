@@ -50,9 +50,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { note in
-            guard let w = note.object as? NSWindow, w.identifier?.rawValue.contains("main") == true else { return }
+            let isAppWindow: (NSWindow) -> Bool = { win in
+                let id = win.identifier?.rawValue ?? ""
+                return id.contains("main") || id.localizedCaseInsensitiveContains("settings")
+            }
+            guard let w = note.object as? NSWindow, isAppWindow(w) else { return }
             DispatchQueue.main.async {
-                let otherOpen = NSApp.windows.contains { $0 !== w && $0.isVisible && $0.identifier?.rawValue.contains("main") == true }
+                let otherOpen = NSApp.windows.contains { $0 !== w && $0.isVisible && isAppWindow($0) }
                 if !otherOpen { NSApp.setActivationPolicy(.accessory) }
             }
         }

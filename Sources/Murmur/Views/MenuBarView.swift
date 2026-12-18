@@ -5,16 +5,19 @@ import SwiftUI
 struct MenuBarView: View {
     @Environment(AppState.self) private var state
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
     @State private var accurate = Prefs.defaultAccuratePass
     @State private var callAudio = Prefs.captureSystemAudio
     @State private var summaryModel = Prefs.model
     @State private var audioModel = Prefs.transcriptionModel
+    @State private var templateID = Prefs.defaultTemplateID
+
+    /// One spacing scale for the whole panel.
+    private enum S { static let gap: CGFloat = 12; static let inset: CGFloat = 12; static let row: CGFloat = 26 }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            GlassGroup(spacing: 16) {
-                header
-            }
+        VStack(alignment: .leading, spacing: S.gap) {
+            header
 
             if state.isRecording { liveLines } else { idleOptions }
 
@@ -23,7 +26,7 @@ struct MenuBarView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(busy) { rec in
                         HStack(spacing: 10) {
-                            ProgressView().controlSize(.small)
+                            ProgressView().controlSize(.mini)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(rec.title).font(.callout).lineLimit(1)
                                 Text(state.progress[rec.id] ?? rec.status.rawValue.capitalized)
@@ -32,130 +35,130 @@ struct MenuBarView: View {
                         }
                     }
                 }
-                .padding(12)
+                .padding(S.inset)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .glassSurface(14)
+                .glassSurface(12)
             }
 
             let recent = state.recordings.filter { $0.status == .ready || $0.status == .failed }.prefix(3)
             if !recent.isEmpty, !state.isRecording {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("Recent").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                        .padding(.horizontal, 8).padding(.bottom, 4)
                     ForEach(Array(recent)) { rec in
-                        Button { open(rec.id) } label: {
-                            HStack {
-                                Text(rec.title).lineLimit(1)
-                                Spacer()
-                                Text(Recording.clock(rec.duration)).font(Theme.numeral).foregroundStyle(.secondary)
-                            }
-                            .padding(.horizontal, 8).padding(.vertical, 5)
-                            .contentShape(Rectangle())
+                        PanelRow { open(rec.id) } label: {
+                            Text(rec.title).lineLimit(1)
+                            Spacer(minLength: 8)
+                            Text(Recording.clock(rec.duration)).font(Theme.numeral).foregroundStyle(.secondary)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
             }
 
             if Updater.shared.available != nil || Updater.shared.isOutsideInstallLocation, !state.isRecording {
-                Button { Updater.shared.install() } label: {
-                    HStack {
-                        Image(systemName: "arrow.down.app.fill").foregroundStyle(Theme.accent)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(Updater.shared.available.map { "Install build \($0.build)" } ?? "Move Murmur to Applications").font(.callout.weight(.medium))
-                            Text(Updater.shared.isInstalling ? Updater.shared.status : "Replaces this version and removes old copies")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                    }
-                    .padding(10)
-                    .contentShape(Rectangle())
+                PanelRow { Updater.shared.install() } label: {
+                    Image(systemName: "arrow.down.circle.fill").foregroundStyle(Theme.accent)
+                    Text(Updater.shared.isInstalling ? Updater.shared.status
+                         : Updater.shared.available.map { "Install build \($0.build)" } ?? "Move Murmur to Applications")
+                    Spacer(minLength: 0)
                 }
-                .buttonStyle(.plain)
-                .glassSurface(14)
                 .disabled(Updater.shared.isInstalling)
+                .help("Replaces this version and removes old copies")
             }
 
-            HStack(spacing: 8) {
-                Button { open(nil) } label: { Label("Open library", systemImage: "rectangle.stack") }
-                    .glassButton()
+            Divider().opacity(0.5)
+
+            HStack(spacing: 6) {
+                PanelRow { open(nil) } label: {
+                    Image(systemName: "square.stack").frame(width: 16)
+                    Text("Library")
+                }
+                .fixedSize()
                 Spacer()
-                SettingsLink { Image(systemName: "gearshape") }
-                    .glassButton()
-                    .help("Settings")
-                Button { NSApp.terminate(nil) } label: { Image(systemName: "power") }
-                    .glassButton()
-                    .help("Quit Murmur")
+                IconButton(systemImage: "gearshape", help: "Settings") { MurmurWindows.openSettings(openSettings) }
+                IconButton(systemImage: "power", help: "Quit Murmur") { NSApp.terminate(nil) }
             }
-            .controlSize(.regular)
         }
-        .padding(16)
-        .frame(width: 340)
+        .padding(14)
+        .frame(width: 320)
         .tint(Theme.accent)
-        .task { Updater.shared.check(); if state.availableModels.isEmpty { await state.refreshModels() }; summaryModel = Prefs.model; audioModel = Prefs.transcriptionModel }
+        .task {
+            Updater.shared.check()
+            if state.availableModels.isEmpty { await state.refreshModels() }
+            summaryModel = Prefs.model; audioModel = Prefs.transcriptionModel; templateID = Prefs.defaultTemplateID
+        }
     }
 
     /// The orb and what it is doing.
     private var header: some View {
-        HStack(spacing: 14) {
-            RecordOrb(isRecording: state.isRecording, level: state.liveLevel) {
+        HStack(spacing: 12) {
+            RecordOrb(isRecording: state.isRecording, level: state.liveLevel, size: 52) {
                 Task { state.isRecording ? await state.stopRecording() : await state.startRecording() }
             }
             .keyboardShortcut("r", modifiers: [.command, .shift])
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 1) {
                 if state.isRecording, let start = state.recordingStart {
                     Text(timerInterval: start...Date.distantFuture, countsDown: false).font(Theme.timer)
-                    Text("Recording · click to stop").font(.caption).foregroundStyle(.secondary)
+                    Text("Recording, click to stop").font(.caption).foregroundStyle(.secondary)
                 } else {
-                    Text("Murmur").font(.title3.weight(.semibold))
-                    Text("Click to record a meeting").font(.callout).foregroundStyle(.secondary)
+                    Text("Murmur").font(.headline)
+                    Text("Click to record a meeting").font(.caption).foregroundStyle(.secondary)
                 }
             }
             Spacer(minLength: 0)
             if state.isRecording, let id = state.activeID {
-                Button { open(id) } label: { Image(systemName: "arrow.up.forward.app") }
-                    .glassButton()
-                    .help("Show the live transcript in the library")
+                IconButton(systemImage: "arrow.up.forward.app", help: "Show the live transcript in the library") { open(id) }
             }
         }
     }
 
     private var idleOptions: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            GlassGroup(spacing: 8) {
-                HStack(spacing: 8) {
-                    OptionChip(title: "Call audio", systemImage: "speaker.wave.2", isOn: $callAudio)
-                        .onChange(of: callAudio) { Prefs.captureSystemAudio = callAudio }
-                        .help("Also record what the Mac plays: the other side of Teams or Zoom")
-                    OptionChip(title: "Accurate pass", systemImage: "checkmark.seal", isOn: $accurate)
-                        .onChange(of: accurate) { Prefs.defaultAccuratePass = accurate }
-                        .help("After the meeting, re-transcribe with your audio model for better text and speakers")
-                }
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                OptionChip(title: "Call audio", systemImage: "speaker.wave.2.fill", isOn: $callAudio)
+                    .onChange(of: callAudio) { Prefs.captureSystemAudio = callAudio }
+                    .help("Also record what the Mac plays: the other side of Teams or Zoom")
+                OptionChip(title: "Accurate pass", systemImage: "checkmark.seal.fill", isOn: $accurate)
+                    .onChange(of: accurate) { Prefs.defaultAccuratePass = accurate }
+                    .help("After the meeting, re-transcribe with your audio model for better text and speakers")
             }
-            VStack(spacing: 6) {
-                Picker("Template", selection: Binding(get: { Prefs.defaultTemplateID }, set: { Prefs.defaultTemplateID = $0 })) {
-                    ForEach(state.templates) { Text($0.name).tag($0.id) }
+            .padding(6)
+
+            Divider().padding(.horizontal, S.inset)
+
+            VStack(spacing: 2) {
+                SettingRow("Template") {
+                    Picker("Template", selection: $templateID) {
+                        ForEach(state.templates) { Text($0.name).tag($0.id) }
+                    }
+                    .onChange(of: templateID) { Prefs.defaultTemplateID = templateID }
                 }
                 if state.availableModels.isEmpty {
-                    Button("Connect to llama.cpp") { Task { await state.refreshModels() } }
-                        .glassButton()
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    Picker("Summary", selection: $summaryModel) {
-                        ForEach(state.availableModels) { m in Text(ModelLabel.text(m)).tag(m.id) }
+                    SettingRow("Models") {
+                        Button("Connect to llama.cpp") { Task { await state.refreshModels() } }
+                            .buttonStyle(.link)
                     }
-                    .onChange(of: summaryModel) { Prefs.model = summaryModel }
-                    if accurate {
-                        Picker("Audio", selection: $audioModel) {
-                            Text("Choose…").tag("")
-                            ForEach(state.availableModels.filter(\.acceptsAudio)) { m in Text(ModelLabel.text(m)).tag(m.id) }
+                } else {
+                    SettingRow("Summary") {
+                        Picker("Summary", selection: $summaryModel) {
+                            ForEach(state.availableModels) { m in Text(ModelLabel.text(m)).tag(m.id) }
                         }
-                        .onChange(of: audioModel) { Prefs.transcriptionModel = audioModel }
+                        .onChange(of: summaryModel) { Prefs.model = summaryModel }
+                    }
+                    if accurate {
+                        SettingRow("Audio") {
+                            Picker("Audio", selection: $audioModel) {
+                                Text("Choose…").tag("")
+                                ForEach(state.availableModels.filter(\.acceptsAudio)) { m in Text(ModelLabel.text(m)).tag(m.id) }
+                            }
+                            .onChange(of: audioModel) { Prefs.transcriptionModel = audioModel }
+                        }
                     }
                 }
             }
-            .controlSize(.small)
-            .padding(12)
-            .glassSurface(14)
+            .padding(.horizontal, S.inset).padding(.vertical, 6)
         }
+        .glassSurface(14)
     }
 
     private var liveLines: some View {
@@ -174,7 +177,7 @@ struct MenuBarView: View {
                     .font(Theme.readingSmall).foregroundStyle(.secondary)
             }
         }
-        .padding(12)
+        .padding(S.inset)
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassSurface(14)
     }
@@ -182,6 +185,72 @@ struct MenuBarView: View {
     private func open(_ id: UUID?) {
         if let id { state.selectedID = id }
         LibraryWindow.open(openWindow)
+    }
+}
+
+/// A label on the left, a compact menu on the right.
+struct SettingRow<Content: View>: View {
+    let title: String
+    @ViewBuilder var content: Content
+    init(_ title: String, @ViewBuilder content: () -> Content) { self.title = title; self.content = content() }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(title).font(.callout).foregroundStyle(.secondary)
+            Spacer(minLength: 8)
+            content
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .font(.callout)
+        }
+        .frame(height: 28)
+    }
+}
+
+/// A full-width row that highlights on hover, like a menu item.
+struct PanelRow<RowLabel: View>: View {
+    var action: () -> Void
+    @ViewBuilder var label: RowLabel
+    @State private var hover = false
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) { label }
+                .font(.callout)
+                .padding(.horizontal, 8)
+                .frame(height: 26)
+                .contentShape(Rectangle())
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(hover && enabled ? Color.primary.opacity(0.08) : .clear))
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+    }
+}
+
+/// A small round icon button with one fixed size.
+struct IconButton: View {
+    let systemImage: String
+    let help: String
+    var action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(hover ? .primary : .secondary)
+                .frame(width: 28, height: 28)
+                .contentShape(Circle())
+                .background(Circle().fill(hover ? Color.primary.opacity(0.08) : .clear))
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .help(help)
+        .accessibilityLabel(help)
     }
 }
 
@@ -193,11 +262,16 @@ struct OptionChip: View {
 
     var body: some View {
         Button { isOn.toggle() } label: {
-            Label(title, systemImage: isOn ? systemImage : "circle.dashed")
-                .font(.callout.weight(isOn ? .semibold : .regular))
-                .foregroundStyle(isOn ? Theme.accent : .secondary)
-                .padding(.horizontal, 12).padding(.vertical, 6)
-                .glassCapsule(tint: isOn ? Theme.accent.opacity(0.25) : nil, interactive: true)
+            HStack(spacing: 6) {
+                Image(systemName: systemImage).font(.system(size: 11, weight: .semibold))
+                Text(title).font(.callout.weight(.medium))
+            }
+            .foregroundStyle(isOn ? Color.white : .secondary)
+            .frame(maxWidth: .infinity)
+            .frame(height: 28)
+            .background(Capsule().fill(isOn ? Theme.accent : Color.primary.opacity(0.06)))
+            .contentShape(Capsule())
+            .animation(.easeOut(duration: 0.15), value: isOn)
         }
         .buttonStyle(.plain)
         .accessibilityValue(isOn ? "On" : "Off")
@@ -223,8 +297,32 @@ struct LevelMeter: View {
 enum LibraryWindow {
     @MainActor
     static func open(_ openWindow: OpenWindowAction) {
+        MurmurWindows.bringToFront { openWindow(id: "main") } match: { $0.contains("main") }
+    }
+}
+
+/// Opens Murmur's windows on top of whatever else is open.
+/// Murmur runs as a menu bar app, so macOS does not bring its windows forward on its own.
+enum MurmurWindows {
+    @MainActor
+    static func openSettings(_ action: OpenSettingsAction) {
+        bringToFront { action() } match: { $0.localizedCaseInsensitiveContains("settings") }
+    }
+
+    @MainActor
+    static func bringToFront(_ open: () -> Void, match: @escaping (String) -> Bool) {
         NSApp.setActivationPolicy(.regular)
-        openWindow(id: "main")
         NSApp.activate(ignoringOtherApps: true)
+        open()
+        // The window exists a moment after SwiftUI is asked for it; raise it then, twice to beat the policy switch.
+        for delay in [0.05, 0.25] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                NSApp.activate(ignoringOtherApps: true)
+                for w in NSApp.windows where match(w.identifier?.rawValue ?? "") && w.isVisible {
+                    w.makeKeyAndOrderFront(nil)
+                    w.orderFrontRegardless()
+                }
+            }
+        }
     }
 }
