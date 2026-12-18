@@ -20,6 +20,7 @@ struct ModelSettings: View {
     @State private var binary = Prefs.llamaBinary
     @State private var maxChars = Prefs.maxCharsPerRequest
     @State private var autoSummarize = Prefs.autoSummarize
+    @State private var manage = Prefs.manageModels
 
     var body: some View {
         Form {
@@ -56,7 +57,7 @@ struct ModelSettings: View {
                 } else {
                     Picker("Model", selection: $model) {
                         ForEach(state.availableModels) { m in
-                            Text(m.status.map { "\(m.id)  (\($0))" } ?? m.id).tag(m.id)
+                            Text(ModelLabel.text(m)).tag(m.id)
                         }
                     }
                     .onChange(of: model) { Prefs.model = model }
@@ -69,6 +70,10 @@ struct ModelSettings: View {
                     .font(.caption).foregroundStyle(.secondary)
                 Toggle("Summarize automatically after each recording", isOn: $autoSummarize)
                     .onChange(of: autoSummarize) { Prefs.autoSummarize = autoSummarize }
+                Toggle("Load models automatically and unload them when done", isOn: $manage)
+                    .onChange(of: manage) { Prefs.manageModels = manage }
+                Text("When a recording starts, Murmur starts the llama.cpp service if needed and loads the model it will need first. After the summary it unloads the models it loaded, so the memory is free again. Models you loaded yourself stay loaded.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
 
             Section("llama.cpp program") {
@@ -215,7 +220,9 @@ struct TranscriptionSettings: View {
                 } else {
                     Picker("Audio model", selection: $model) {
                         Text("Choose…").tag("")
-                        ForEach(state.availableModels) { m in Text(m.id).tag(m.id) }
+                        ForEach(state.availableModels.filter(\.acceptsAudio) + state.availableModels.filter { !$0.acceptsAudio }) { m in
+                            Text(ModelLabel.text(m, markAudio: true)).tag(m.id)
+                        }
                         if !model.isEmpty && !state.availableModels.contains(where: { $0.id == model }) {
                             Text(model).tag(model)
                         }
@@ -251,5 +258,14 @@ struct TranscriptionSettings: View {
         }
         .formStyle(.grouped)
         .onChange(of: state.availableModels) { model = Prefs.transcriptionModel }
+    }
+}
+
+enum ModelLabel {
+    static func text(_ m: LlamaClient.ModelInfo, markAudio: Bool = false) -> String {
+        var t = m.id
+        if markAudio && m.acceptsAudio { t += "  🎙" }
+        if let s = m.status { t += "  (\(s))" }
+        return t
     }
 }

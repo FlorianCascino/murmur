@@ -5,7 +5,7 @@ enum Prefs {
     private static let d = UserDefaults.standard
 
     static var serverURL: String {
-        get { d.string(forKey: "serverURL") ?? "http://127.0.0.1:8080" }
+        get { d.string(forKey: "serverURL") ?? LlamaService.runningServiceURL()?.absoluteString ?? LlamaService.defaultURLs[0] }
         set { d.set(newValue, forKey: "serverURL") }
     }
     static var apiKey: String {
@@ -23,6 +23,11 @@ enum Prefs {
     static var maxCharsPerRequest: Int {
         get { let v = d.integer(forKey: "maxChars"); return v > 0 ? v : 60_000 }
         set { d.set(newValue, forKey: "maxChars") }
+    }
+    /// Load the chosen models when a recording starts and unload them when Murmur is done.
+    static var manageModels: Bool {
+        get { d.object(forKey: "manageModels") as? Bool ?? true }
+        set { d.set(newValue, forKey: "manageModels") }
     }
     static var autoSummarize: Bool {
         get { d.object(forKey: "autoSummarize") as? Bool ?? true }

@@ -9,6 +9,8 @@ struct LlamaClient {
     struct ModelInfo: Identifiable, Hashable {
         var id: String
         var status: String?
+        var failed = false
+        var acceptsAudio = false
     }
 
     enum ClientError: LocalizedError {
@@ -28,19 +30,57 @@ struct LlamaClient {
         return r
     }
 
+    /// Lists models. A llama.cpp router (`llama service`) answers on /models with every GGUF
+    /// in its cache and whether it is loaded; a single-model server only on /v1/models.
     func listModels() async throws -> [ModelInfo] {
-        var r = request("v1/models")
-        r.timeoutInterval = 5
-        let data: Data
-        do { (data, _) = try await URLSession.shared.data(for: r) } catch { throw ClientError.notRunning(baseURL) }
+        var data: Data?
+        for path in ["models", "v1/models"] {
+            var r = request(path)
+            r.timeoutInterval = 5
+            guard let (d, resp) = try? await URLSession.shared.data(for: r) else { throw ClientError.notRunning(baseURL) }
+            if let http = resp as? HTTPURLResponse, http.statusCode == 200 { data = d; break }
+        }
+        guard let data else { throw ClientError.server("The server at \(baseURL.absoluteString) did not return a model list.") }
         let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         let list = (obj?["data"] as? [[String: Any]]) ?? (obj?["models"] as? [[String: Any]]) ?? []
         return list.compactMap { m in
             guard let id = (m["id"] as? String) ?? (m["model"] as? String) ?? (m["name"] as? String) else { return nil }
             var status: String?
-            if let s = m["status"] as? [String: Any] { status = s["value"] as? String } else { status = m["status"] as? String }
-            return ModelInfo(id: id, status: status)
+            var failed = false
+            if let s = m["status"] as? [String: Any] {
+                status = s["value"] as? String
+                failed = s["failed"] as? Bool ?? false
+            } else { status = m["status"] as? String }
+            let inputs = (m["architecture"] as? [String: Any])?["input_modalities"] as? [String] ?? []
+            return ModelInfo(id: id, status: status, failed: failed, acceptsAudio: inputs.contains("audio"))
         }
+    }
+
+    /// Router only: asks the server to load a model. Returns false on servers without a router.
+    func loadModel(_ model: String) async throws -> Bool {
+        try await post("models/load", ["model": model])
+    }
+
+    /// Router only: unloads a model and waits until its memory is free.
+    func unloadModel(_ model: String) async throws -> Bool {
+        try await post("models/unload?wait=1", ["model": model])
+    }
+
+    private func post(_ path: String, _ body: [String: Any]) async throws -> Bool {
+        var r = URLRequest(url: URL(string: path, relativeTo: baseURL.appendingPathComponent(""))!.absoluteURL)
+        if let apiKey, !apiKey.isEmpty { r.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization") }
+        r.httpMethod = "POST"
+        r.timeoutInterval = 120
+        r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        r.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, resp): (Data, URLResponse)
+        do { (data, resp) = try await URLSession.shared.data(for: r) } catch { throw ClientError.notRunning(baseURL) }
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 404 || status == 405 { return false }   // not a router
+        if status >= 400 {
+            throw ClientError.server(Self.errorMessage(String(decoding: data, as: UTF8.self)) ?? "HTTP \(status) from \(path)")
+        }
+        return true
     }
 
     /// Streams the answer. `onText` gets the visible text so far (reasoning removed).

@@ -36,6 +36,8 @@ final class AppState {
     // Summary model
     var availableModels: [LlamaClient.ModelInfo] = []
     var serverStatus = "Not checked"
+    /// Models Murmur loaded itself, so it only unloads those.
+    private var modelsLoadedByMurmur: Set<String> = []
 
     private let store = LibraryStore.shared
     private var mic: MicRecorder?
@@ -138,6 +140,15 @@ final class AppState {
                 system = sys
             } catch {
                 liveStatus = "Recording your microphone only. System audio: \(error.localizedDescription)"
+            }
+        }
+
+        // Warm up the model that will be needed first after the meeting.
+        if Prefs.manageModels {
+            let first = rec.options.accuratePass && !Prefs.transcriptionModel.isEmpty ? Prefs.transcriptionModel : Prefs.model
+            Task {
+                guard await self.connectToServer() else { return }
+                try? await self.ensureLoaded(first, client: first == Prefs.transcriptionModel ? self.transcriptionClient : self.client, progressFor: nil)
             }
         }
 
@@ -246,6 +257,15 @@ final class AppState {
             Task { @MainActor in self?.progress[id] = text }
         }
         let model = Prefs.transcriptionModel.isEmpty ? nil : Prefs.transcriptionModel
+        if Prefs.manageModels, let model {
+            _ = await connectToServer()
+            do { try await ensureLoaded(model, client: transcriptionClient, progressFor: id) } catch {
+                update(id) { $0.status = .ready; $0.errorMessage = "Could not load \(model): \(error.localizedDescription)" }
+                progress[id] = nil
+                if thenSummarize { summarize(id) }
+                return
+            }
+        }
         let worker = AccurateTranscriber(client: transcriptionClient, model: model,
                                          maxMinutesPerRequest: Prefs.maxMinutesPerRequest, context: rec.notes)
         do {
@@ -262,6 +282,7 @@ final class AppState {
         }
         progress[id] = nil
         releaseSpeechModelsIfIdle()
+        if let model, model != Prefs.model { await release(model, client: transcriptionClient) }
         if thenSummarize { summarize(id) }
         else if let r = recording(id), !r.keepAudio, r.importedFileName == nil { store.deleteAudio(id) }
     }
@@ -280,7 +301,18 @@ final class AppState {
         progress[id] = "Writing the summary…"
         let summarizer = Summarizer(client: client, model: Prefs.model.isEmpty ? nil : Prefs.model,
                                     maxCharsPerRequest: Prefs.maxCharsPerRequest)
+        let summaryModel = Prefs.model
         summaryTasks[id] = Task {
+            if Prefs.manageModels, !summaryModel.isEmpty {
+                _ = await connectToServer()
+                do { try await ensureLoaded(summaryModel, client: client, progressFor: id) } catch {
+                    update(id) { $0.status = .ready; $0.errorMessage = "Could not load \(summaryModel): \(error.localizedDescription)" }
+                    progress[id] = nil
+                    summaryTasks[id] = nil
+                    return
+                }
+                progress[id] = "Writing the summary…"
+            }
             do {
                 let text = try await summarizer.summarize(recording: rec, template: tpl) { [weak self] partial in
                     self?.update(id, save: false) { $0.summary = partial }
@@ -294,6 +326,11 @@ final class AppState {
             progress[id] = nil
             summaryTasks[id] = nil
             if let r = recording(id), !r.keepAudio, r.importedFileName == nil { store.deleteAudio(id) }
+            // Unload once nothing else is waiting for the model.
+            if summaryTasks.isEmpty, !isRecording,
+               !recordings.contains(where: { [.transcribing, .refining].contains($0.status) }) {
+                await release(summaryModel, client: client)
+            }
         }
     }
 
@@ -457,11 +494,67 @@ final class AppState {
         }
     }
 
+    /// Finds the llama.cpp server: the saved address, the running `llama service`, the usual
+    /// ports, and, if "manage models" is on, starts the service. Saves the address that works.
+    @discardableResult
+    func connectToServer() async -> Bool {
+        var candidates = [Prefs.serverURL]
+        if let svc = LlamaService.runningServiceURL()?.absoluteString { candidates.append(svc) }
+        candidates += LlamaService.defaultURLs
+        for c in NSOrderedSet(array: candidates).array as! [String] {
+            guard let url = URL(string: c) else { continue }
+            if let models = try? await LlamaClient(baseURL: url, apiKey: Prefs.apiKey).listModels() {
+                Prefs.serverURL = c
+                availableModels = models
+                return true
+            }
+        }
+        guard Prefs.manageModels, FileManager.default.isExecutableFile(atPath: Prefs.llamaBinary) else { return false }
+        serverStatus = "Starting llama.cpp…"
+        if let url = try? await LlamaService.start(binary: Prefs.llamaBinary) { Prefs.serverURL = url.absoluteString }
+        else if let svc = LlamaService.runningServiceURL() { Prefs.serverURL = svc.absoluteString }
+        for _ in 0..<10 {
+            if let models = try? await client.listModels() { availableModels = models; return true }
+            try? await Task.sleep(for: .seconds(1))
+        }
+        return false
+    }
+
+    /// Loads a model on the router and waits until it is ready.
+    func ensureLoaded(_ model: String, client: LlamaClient, progressFor id: UUID?) async throws {
+        guard !model.isEmpty else { return }
+        let current = try? await client.listModels()
+        if current?.first(where: { $0.id == model })?.status == "loaded" { return }
+        if let id { progress[id] = "Loading \(model)…" }
+        guard try await client.loadModel(model) else { return }   // single-model server: nothing to load
+        modelsLoadedByMurmur.insert(model)
+        let deadline = Date().addingTimeInterval(20 * 60)
+        while Date() < deadline {
+            try await Task.sleep(for: .seconds(2))
+            let info = (try? await client.listModels())?.first { $0.id == model }
+            if info?.status == "loaded" { break }
+            if info?.status == "unloaded", info?.failed == true {
+                throw LlamaClient.ClientError.server("llama.cpp could not load \(model). See ~/.config/llama.cpp/service.log.")
+            }
+        }
+        await refreshModels()
+    }
+
+    /// Unloads a model if Murmur loaded it.
+    func release(_ model: String, client: LlamaClient) async {
+        guard Prefs.manageModels, modelsLoadedByMurmur.contains(model) else { return }
+        _ = try? await client.unloadModel(model)
+        modelsLoadedByMurmur.remove(model)
+        await refreshModels()
+    }
+
     func refreshModels() async {
         serverStatus = "Checking…"
+        _ = await connectToServer()
         do {
             availableModels = try await client.listModels()
-            serverStatus = availableModels.isEmpty ? "Connected, but the server lists no models" : "Connected · \(availableModels.count) model(s)"
+            serverStatus = availableModels.isEmpty ? "Connected to \(Prefs.serverURL), but it lists no models"
+                : "Connected to \(Prefs.serverURL) · \(availableModels.count) model(s)"
             if Prefs.model.isEmpty || !availableModels.contains(where: { $0.id == Prefs.model }),
                let first = availableModels.first {
                 Prefs.model = first.id

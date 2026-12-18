@@ -7,6 +7,8 @@ struct MenuBarView: View {
     @Environment(\.openWindow) private var openWindow
     @State private var accurate = Prefs.defaultAccuratePass
     @State private var callAudio = Prefs.captureSystemAudio
+    @State private var summaryModel = Prefs.model
+    @State private var audioModel = Prefs.transcriptionModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -61,6 +63,7 @@ struct MenuBarView: View {
         }
         .padding(14)
         .frame(width: 320)
+        .task { if state.availableModels.isEmpty { await state.refreshModels() }; summaryModel = Prefs.model; audioModel = Prefs.transcriptionModel }
     }
 
     private var idleSection: some View {
@@ -88,6 +91,22 @@ struct MenuBarView: View {
                 .help(Prefs.transcriptionModel.isEmpty ? "Choose the audio model in Settings › Transcription" : "Uses \(Prefs.transcriptionModel) on your llama.cpp server")
             Picker("Template", selection: Binding(get: { Prefs.defaultTemplateID }, set: { Prefs.defaultTemplateID = $0 })) {
                 ForEach(state.templates) { Text($0.name).tag($0.id) }
+            }
+            if state.availableModels.isEmpty {
+                Button("Connect to llama.cpp") { Task { await state.refreshModels() } }
+                    .font(.caption)
+            } else {
+                Picker("Summary model", selection: $summaryModel) {
+                    ForEach(state.availableModels) { m in Text(ModelLabel.text(m)).tag(m.id) }
+                }
+                .onChange(of: summaryModel) { Prefs.model = summaryModel }
+                if accurate {
+                    Picker("Audio model", selection: $audioModel) {
+                        Text("Choose…").tag("")
+                        ForEach(state.availableModels.filter(\.acceptsAudio)) { m in Text(ModelLabel.text(m)).tag(m.id) }
+                    }
+                    .onChange(of: audioModel) { Prefs.transcriptionModel = audioModel }
+                }
             }
         }
         .toggleStyle(.switch)

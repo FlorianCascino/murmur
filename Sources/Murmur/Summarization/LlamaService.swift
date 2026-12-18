@@ -11,6 +11,23 @@ enum LlamaService {
         ]
     }
 
+    /// The address of the running `llama service`, from ~/.config/llama.cpp/service.json.
+    static func runningServiceURL() -> URL? {
+        let file = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".config/llama.cpp/service.json")
+        guard let data = try? Data(contentsOf: file),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        if let s = obj["url"] as? String, let u = URL(string: s) {
+            // 0.0.0.0 means "all interfaces"; connect via loopback.
+            return URL(string: s.replacingOccurrences(of: "0.0.0.0", with: "127.0.0.1")) ?? u
+        }
+        if let port = obj["port"] as? Int { return URL(string: "http://127.0.0.1:\(port)") }
+        return nil
+    }
+
+    /// `llama service` listens on 9931 by default; plain llama-server on 8080.
+    static let defaultURLs = ["http://127.0.0.1:9931", "http://127.0.0.1:8080"]
+
     static func detectBinary() -> String? {
         candidatePaths.first { FileManager.default.isExecutableFile(atPath: $0) }
     }
