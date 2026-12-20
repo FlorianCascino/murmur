@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 /// The library window: folders | recordings | the selected recording.
 struct MainView: View {
     @Environment(AppState.self) private var state
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         @Bindable var state = state
@@ -30,6 +31,7 @@ struct MainView: View {
                 }
             }
         }
+        .onAppear { NibBridge.shared.openWindow = openWindow }
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             for p in providers {
                 _ = p.loadObject(ofClass: URL.self) { url, _ in

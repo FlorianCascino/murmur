@@ -3,10 +3,18 @@ import SwiftUI
 @main
 struct MurmurApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @State private var state = AppState()
+    @State private var state: AppState
+
+    init() {
+        let state = AppState()
+        _state = State(initialValue: state)
+        NibBridge.shared.attach(state)
+    }
 
     var body: some Scene {
-        MenuBarExtra {
+        // Hidden while Nib shows Murmur at the notch (see NibBridge).
+        MenuBarExtra(isInserted: Binding(get: { NibBridge.shared.showMenuBarIcon },
+                                         set: { NibBridge.shared.showMenuBarIcon = $0 })) {
             MenuBarView().environment(state)
         } label: {
             Image(systemName: state.isRecording ? "record.circle.fill" : "waveform")
