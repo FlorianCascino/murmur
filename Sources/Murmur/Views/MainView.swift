@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct MainView: View {
     @Environment(AppState.self) private var state
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         @Bindable var state = state
@@ -34,7 +35,10 @@ struct MainView: View {
                 }
             }
         }
-        .onAppear { NibBridge.shared.openWindow = openWindow }
+        .onAppear {
+            NibBridge.shared.openWindow = openWindow
+            NibBridge.shared.openSettings = openSettings
+        }
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             for p in providers {
                 _ = p.loadObject(ofClass: URL.self) { url, _ in
