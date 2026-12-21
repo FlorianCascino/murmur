@@ -19,8 +19,8 @@ final class NibBridge {
     /// Bound to the MenuBarExtra.
     var showMenuBarIcon = true
 
-    /// Set by the library window when it first appears (SwiftUI opens it at launch), so
-    /// Nib can open Murmur's windows and Settings later.
+    /// Set by the library window when it appears, as a fallback for opening windows when
+    /// the menu route below finds nothing.
     @ObservationIgnored var openWindow: OpenWindowAction?
     @ObservationIgnored var openSettings: OpenSettingsAction?
 
@@ -92,14 +92,20 @@ final class NibBridge {
         case "models":
             Task { await state.refreshModels(); post(force: true) }
         case "upload":
+            // An accessory app's open panel can end up behind other windows.
+            NSApp.setActivationPolicy(.regular)
             UploadPicker.choose(into: state)
-            if !state.pendingImports.isEmpty { openLibrary() }
+            if !state.pendingImports.isEmpty {
+                openLibrary()
+            } else if !NSApp.windows.contains(where: { $0.isVisible && $0.canBecomeMain }) {
+                NSApp.setActivationPolicy(.accessory)
+            }
         case "live":
-            if let openWindow { LiveWindow.open(openWindow) }
+            open("live", menu: ["Live transcript"])
         case "search":
-            if let openWindow { SearchWindow.open(openWindow) }
+            open("search", menu: ["Search meetings"])
         case "settings":
-            if let openSettings { MurmurWindows.openSettings(openSettings) }
+            openSettingsWindow()
         case "quit":
             NSApp.terminate(nil)
         default:
@@ -118,7 +124,7 @@ final class NibBridge {
         case "template":
             if let id = UUID(uuidString: value) { Prefs.defaultTemplateID = id }
         case "summaryModel":
-            Prefs.model = value
+            Prefs.summaryChoice = value
         case "audioModel":
             Prefs.transcriptionModel = value
         default:
@@ -127,9 +133,51 @@ final class NibBridge {
     }
 
     private func openLibrary() {
+        open("main", menu: ["Murmur Library"])
+    }
+
+    /// Opens one of Murmur's windows the way you would by hand: through its own menu
+    /// (every window is listed in the Window menu). That works whether or not a SwiftUI
+    /// view has handed over its `openWindow`; that action is the fallback.
+    private func open(_ id: String, menu titles: [String]) {
         MurmurWindows.bringToFront {
-            openWindow?(id: "main")
-        } match: { $0.contains("main") }
+            if !Self.performMenuItem(titles) { openWindow?(id: id) }
+        } match: { $0.contains(id) }
+    }
+
+    private func openSettingsWindow() {
+        MurmurWindows.bringToFront {
+            if Self.performMenuItem(["Settings"]) { return }
+            if let openSettings {
+                openSettings()
+            } else {
+                NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+            }
+        } match: { $0.localizedCaseInsensitiveContains("settings") }
+    }
+
+    /// Clicks the first enabled menu item with one of these titles (ignoring case and a
+    /// trailing "…").
+    static func performMenuItem(_ titles: [String]) -> Bool {
+        guard let menu = NSApp.mainMenu else { return false }
+        return perform(in: menu, titles: Set(titles.map(menuKey)))
+    }
+
+    nonisolated static func menuKey(_ title: String) -> String {
+        title.trimmingCharacters(in: CharacterSet(charactersIn: "….").union(.whitespaces)).lowercased()
+    }
+
+    private static func perform(in menu: NSMenu, titles: Set<String>) -> Bool {
+        menu.update()
+        for (index, item) in menu.items.enumerated() {
+            if let submenu = item.submenu {
+                if perform(in: submenu, titles: titles) { return true }
+            } else if item.isEnabled, titles.contains(menuKey(item.title)) {
+                menu.performActionForItem(at: index)
+                return true
+            }
+        }
+        return false
     }
 
     /// While recording: twice a second (level and live lines). Otherwise only on changes.
@@ -177,7 +225,7 @@ final class NibBridge {
         info["accurate"] = Prefs.defaultAccuratePass ? "1" : "0"
         info["template"] = Prefs.defaultTemplateID.uuidString
         info["templates"] = state.templates.map { "\($0.id.uuidString)\t\(clean($0.name))" }.joined(separator: "\n")
-        info["summaryModel"] = Prefs.model
+        info["summaryModel"] = Prefs.summaryChoice
         info["audioModel"] = Prefs.transcriptionModel
         info["models"] = state.availableModels.map {
             "\(clean($0.id))\t\(clean(ModelLabel.short($0.id)))\t\($0.status == "loaded" ? "1" : "0")\t\($0.acceptsAudio ? "1" : "0")"

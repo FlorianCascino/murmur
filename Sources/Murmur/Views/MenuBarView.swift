@@ -8,7 +8,7 @@ struct MenuBarView: View {
     @Environment(\.openSettings) private var openSettings
     @State private var accurate = Prefs.defaultAccuratePass
     @State private var mode = Prefs.recordingMode
-    @State private var summaryModel = Prefs.model
+    @State private var summaryModel = Prefs.summaryChoice
     @State private var audioModel = Prefs.transcriptionModel
     @State private var templateID = Prefs.defaultTemplateID
 
@@ -92,7 +92,7 @@ struct MenuBarView: View {
         .task {
             Updater.shared.check()
             if state.availableModels.isEmpty { await state.refreshModels() }
-            summaryModel = Prefs.model; audioModel = Prefs.transcriptionModel; templateID = Prefs.defaultTemplateID
+            summaryModel = Prefs.summaryChoice; audioModel = Prefs.transcriptionModel; templateID = Prefs.defaultTemplateID
             mode = Prefs.recordingMode; accurate = Prefs.defaultAccuratePass
         }
     }
@@ -163,10 +163,12 @@ struct MenuBarView: View {
                 } else {
                     SettingRow("Summary") {
                         CompactMenu(selection: $summaryModel,
-                                    options: state.availableModels.map { ($0.id, ModelLabel.text($0)) },
-                                    title: summaryModel.isEmpty ? "Choose…" : ModelLabel.short(summaryModel),
+                                    options: [(Prefs.noSummary, "No summary")] + state.availableModels.map { ($0.id, ModelLabel.text($0)) },
+                                    title: summaryModel == Prefs.noSummary ? "No summary"
+                                        : summaryModel.isEmpty ? "Choose…" : ModelLabel.short(summaryModel),
                                     loaded: state.availableModels.first { $0.id == summaryModel }?.status == "loaded")
-                            .onChange(of: summaryModel) { Prefs.model = summaryModel }
+                            .onChange(of: summaryModel) { Prefs.summaryChoice = summaryModel }
+                            .help("No summary: recordings are only transcribed. You can still write a summary later from the library.")
                     }
                     if accurate {
                         SettingRow("Audio") {

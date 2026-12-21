@@ -29,6 +29,20 @@ enum Prefs {
         get { d.object(forKey: "manageModels") as? Bool ?? true }
         set { d.set(newValue, forKey: "manageModels") }
     }
+    /// The "Summary" choice for the next recordings: a model id, or `noSummary` when
+    /// recordings should only be transcribed. Choosing a model turns summaries back on.
+    static let noSummary = "none"
+    static var summaryChoice: String {
+        get { autoSummarize ? model : noSummary }
+        set {
+            if newValue == noSummary {
+                autoSummarize = false
+            } else {
+                model = newValue
+                autoSummarize = true
+            }
+        }
+    }
     static var autoSummarize: Bool {
         get { d.object(forKey: "autoSummarize") as? Bool ?? true }
         set { d.set(newValue, forKey: "autoSummarize") }
