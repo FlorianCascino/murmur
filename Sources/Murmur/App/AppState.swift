@@ -207,9 +207,9 @@ final class AppState {
 
     // MARK: - Processing
 
-    /// - summarize: write the summary afterwards; nil follows Settings.
-    func transcribe(_ id: UUID, fallback: [LiveTranscriber.Line] = [], summarize: Bool? = nil) async {
-        let thenSummarize = summarize ?? Prefs.autoSummarize
+    /// - andSummarize: write the summary afterwards; nil follows Settings.
+    func transcribe(_ id: UUID, fallback: [LiveTranscriber.Line] = [], andSummarize: Bool? = nil) async {
+        let thenSummarize = andSummarize ?? Prefs.autoSummarize
         guard let rec = recording(id) else { return }
         update(id) { $0.status = .transcribing; $0.errorMessage = nil }
         let fm = FileManager.default
@@ -415,7 +415,7 @@ final class AppState {
                     return
                 }
             }
-            await transcribe(id, summarize: opts.summarize)
+            await transcribe(id, andSummarize: opts.summarize)
         }
     }
 
