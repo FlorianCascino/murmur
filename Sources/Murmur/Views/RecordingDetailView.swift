@@ -243,7 +243,8 @@ struct ProcessingMenu: View {
             Toggle("Accurate pass with audio model", isOn: Binding(
                 get: { rec.options.accuratePass },
                 set: { v in state.setOptions(rec.id) { $0.accuratePass = v } }))
-            Text(Prefs.transcriptionModel.isEmpty ? "No audio model chosen (Settings › Transcription)" : "Model: \(Prefs.transcriptionModel)")
+            Text(Prefs.accurateEngine == .nemotron ? NemotronTranscribe.shared.summary
+                 : Prefs.transcriptionModel.isEmpty ? "No audio model chosen (Settings › Transcription)" : "Model: \(Prefs.transcriptionModel)")
             Button(rec.hasAccurate ? "Run accurate pass again" : "Run accurate pass now") {
                 Task { await state.refine(rec.id) }
             }

@@ -161,7 +161,8 @@ final class AppState {
 
         // Warm up the model that will be needed first after the meeting.
         if Prefs.manageModels {
-            let first = rec.options.accuratePass && !Prefs.transcriptionModel.isEmpty ? Prefs.transcriptionModel : Prefs.model
+            let first = rec.options.accuratePass && Prefs.accurateEngine == .llamaServer && !Prefs.transcriptionModel.isEmpty
+                ? Prefs.transcriptionModel : Prefs.model
             Task {
                 guard await self.connectToServer() else { return }
                 try? await self.ensureLoaded(first, client: first == Prefs.transcriptionModel ? self.transcriptionClient : self.client, progressFor: nil)
@@ -254,7 +255,7 @@ final class AppState {
         else if !done.keepAudio, done.importedFileName == nil { store.deleteAudio(id) }
     }
 
-    /// The accurate after-meeting pass on the llama.cpp audio model.
+    /// The accurate after-meeting pass: built-in Nemotron 3.5 Transcribe or an audio model on llama.cpp.
     func refine(_ id: UUID, thenSummarize: Bool = false) async {
         guard let rec = recording(id) else { return }
         let fm = FileManager.default
@@ -274,8 +275,12 @@ final class AppState {
         let progressHandler: @Sendable (String) -> Void = { [weak self] text in
             Task { @MainActor in self?.progress[id] = text }
         }
-        let model = Prefs.transcriptionModel.isEmpty ? nil : Prefs.transcriptionModel
-        if Prefs.manageModels, let model {
+        let engine = Prefs.accurateEngine
+        let model: String? = engine == .nemotron ? nil : (Prefs.transcriptionModel.isEmpty ? nil : Prefs.transcriptionModel)
+        if engine == .nemotron {
+            // Nemotron needs 20–35 GB: unload the summary model Murmur loaded; it is loaded again for the summary.
+            if !Prefs.model.isEmpty { await release(Prefs.model, client: client) }
+        } else if Prefs.manageModels, let model {
             _ = await connectToServer()
             do { try await ensureLoaded(model, client: transcriptionClient, progressFor: id) } catch {
                 update(id) { $0.status = .ready; $0.errorMessage = "Could not load \(model): \(error.localizedDescription)" }
@@ -285,7 +290,9 @@ final class AppState {
             }
         }
         let worker = AccurateTranscriber(client: transcriptionClient, model: model,
-                                         maxMinutesPerRequest: Prefs.maxMinutesPerRequest, context: rec.notes)
+                                         maxMinutesPerRequest: Prefs.maxMinutesPerRequest, context: rec.notes,
+                                         engine: engine, language: Prefs.liveLanguage)
+        let modelName = engine == .nemotron ? "Nemotron 3.5 Transcribe \(NemotronTranscribe.shared.selectedQuant.rawValue)" : (model ?? "audio model")
         do {
             let result = try await worker.transcribe(tracks: tracks, micSpeech: rec.micSpeech,
                                                      reference: rec.segments, progress: progressHandler)
@@ -293,7 +300,7 @@ final class AppState {
             update(id) {
                 $0.accurateRaw = result.raw
                 $0.accurateSegments = segments.isEmpty ? nil : segments
-                $0.accurateModel = model ?? "audio model"
+                $0.accurateModel = modelName
                 $0.preferredVersion = .accurate
                 $0.status = .ready
                 if segments.isEmpty { $0.errorMessage = "The audio model returned an empty transcript; keeping the standard one." }
@@ -303,7 +310,9 @@ final class AppState {
         }
         progress[id] = nil
         releaseSpeechModelsIfIdle()
-        if let model, model != Prefs.model { await release(model, client: transcriptionClient) }
+        if engine == .nemotron {
+            if !recordings.contains(where: { $0.status == .refining && $0.id != id }) { NemotronTranscribe.shared.stop() }
+        } else if let model, model != Prefs.model { await release(model, client: transcriptionClient) }
         if thenSummarize { summarize(id) }
         else if let r = recording(id), !r.keepAudio, r.importedFileName == nil { store.deleteAudio(id) }
     }
@@ -581,6 +590,19 @@ final class AppState {
 
     /// Checks that the audio model answers, with one second of silence.
     func testTranscriptionModel() async -> String {
+        if Prefs.accurateEngine == .nemotron {
+            let engine = NemotronTranscribe.shared
+            do {
+                try await engine.start()
+                let wav = AccurateTranscriber.wavData([Float](repeating: 0, count: AccurateTranscriber.sampleRate))
+                _ = try await engine.transcribe(wav: wav, language: Prefs.liveLanguage)
+                if !recordings.contains(where: { $0.status == .refining }) { engine.stop() }
+                return "OK: Nemotron 3.5 Transcribe \(engine.selectedQuant.rawValue) loaded and accepted audio."
+            } catch {
+                if !recordings.contains(where: { $0.status == .refining }) { engine.stop() }
+                return error.localizedDescription
+            }
+        }
         let model = Prefs.transcriptionModel.isEmpty ? nil : Prefs.transcriptionModel
         let wav = AccurateTranscriber.wavData([Float](repeating: 0, count: AccurateTranscriber.sampleRate))
         do {
