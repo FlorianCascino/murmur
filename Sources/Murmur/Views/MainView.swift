@@ -24,10 +24,13 @@ struct MainView: View {
                 ContentUnavailableView {
                     Label("No recording selected", systemImage: "waveform")
                 } description: {
-                    Text("Record from the menu bar, or drop an audio file here.")
+                    Text("Record from the menu bar, or upload an audio file to transcribe and summarize it.")
                 } actions: {
-                    Button("Record") { Task { await state.startRecording() } }
-                        .buttonStyle(.borderedProminent)
+                    HStack {
+                        Button("Record") { Task { await state.startRecording() } }
+                            .buttonStyle(.borderedProminent)
+                        Button("Upload Audio…") { UploadPicker.choose(into: state) }
+                    }
                 }
             }
         }
@@ -36,10 +39,14 @@ struct MainView: View {
             for p in providers {
                 _ = p.loadObject(ofClass: URL.self) { url, _ in
                     guard let url, UTType(filenameExtension: url.pathExtension)?.conforms(to: .audiovisualContent) == true else { return }
-                    Task { @MainActor in state.importAudio(url) }
+                    Task { @MainActor in state.pendingImports.append(url) }
                 }
             }
             return true
+        }
+        .sheet(isPresented: Binding(get: { !state.pendingImports.isEmpty }, set: { if !$0 { state.pendingImports = [] } })) {
+            ImportSheet(urls: state.pendingImports)
+                .environment(state)
         }
         .alert("Murmur", isPresented: Binding(get: { state.alert != nil }, set: { if !$0 { state.alert = nil } })) {
             Button("OK") { state.alert = nil }
@@ -114,7 +121,6 @@ struct FolderSidebar: View {
 struct RecordingListView: View {
     @Environment(AppState.self) private var state
     @Environment(\.openWindow) private var openWindow
-    @State private var importing = false
 
     var body: some View {
         @Bindable var state = state
@@ -150,8 +156,9 @@ struct RecordingListView: View {
                     }
                     .pickerStyle(.inline)
                 } label: { Label("Sort", systemImage: "arrow.up.arrow.down") }
-                Button { importing = true } label: { Label("Import Audio", systemImage: "square.and.arrow.down") }
-                    .help("Import an audio or video file")
+                Button { UploadPicker.choose(into: state) } label: { Label("Upload Audio", systemImage: "waveform.badge.plus") }
+                    .help("Upload audio or video files to transcribe and summarize (⌘U)")
+                    .keyboardShortcut("u", modifiers: .command)
                 Button {
                     Task { state.isRecording ? await state.stopRecording() : await state.startRecording() }
                 } label: {
@@ -159,9 +166,6 @@ struct RecordingListView: View {
                 }
                 .tint(state.isRecording ? .red : nil)
             }
-        }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.audiovisualContent]) { result in
-            if case .success(let url) = result { state.importAudio(url) }
         }
         .overlay {
             if state.visibleRecordings.isEmpty {
@@ -210,5 +214,23 @@ struct RecordingRow: View {
             .labelStyle(.titleAndIcon)
         }
         .padding(.vertical, 2)
+    }
+}
+
+/// The file picker for uploading audio. An open panel rather than .fileImporter, so it
+/// works the same from the toolbar, the empty library and the menu bar.
+enum UploadPicker {
+    @MainActor
+    static func choose(into state: AppState) {
+        let panel = NSOpenPanel()
+        panel.title = "Upload audio"
+        panel.message = "Choose audio or video files to transcribe and summarize."
+        panel.prompt = "Upload"
+        panel.allowedContentTypes = UTType.murmurImportable
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+        state.pendingImports = panel.urls
     }
 }

@@ -22,6 +22,33 @@ enum SpeakerEngine: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// Who is on which audio source while recording.
+enum RecordingMode: String, Codable, CaseIterable, Identifiable {
+    /// You on the microphone; everyone else comes through the Mac's audio (Teams, Zoom…).
+    case call
+    /// Several people around this Mac share its microphone; no call audio is recorded.
+    case room
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .call: return "Call"
+        case .room: return "In the room"
+        }
+    }
+    var detail: String {
+        switch self {
+        case .call: return "You on the microphone, the others through the call's audio"
+        case .room: return "Several people share this Mac's microphone"
+        }
+    }
+    var systemImage: String {
+        switch self {
+        case .call: return "headphones"
+        case .room: return "person.3.fill"
+        }
+    }
+}
+
 /// Per-recording processing choices. New recordings copy the defaults from Settings.
 struct ProcessingOptions: Codable, Hashable {
     /// After the standard transcript, run the whole meeting through the audio model
@@ -82,6 +109,8 @@ struct Recording: Codable, Identifiable, Hashable {
     /// Imported files keep their original name here.
     var importedFileName: String?
     var keepAudio = true
+    /// How the recording was made: one person on the mic plus call audio, or a shared mic.
+    var mode: RecordingMode = .call
 
     init(title: String) { self.title = title }
 
@@ -98,6 +127,7 @@ struct Recording: Codable, Identifiable, Hashable {
         summary = v(.summary, ""); summaryModel = v(.summaryModel, nil as String?); errorMessage = v(.errorMessage, nil as String?)
         micOffset = v(.micOffset, 0); systemOffset = v(.systemOffset, 0); hasMicAudio = v(.hasMicAudio, false)
         hasSystemAudio = v(.hasSystemAudio, false); importedFileName = v(.importedFileName, nil as String?); keepAudio = v(.keepAudio, true)
+        mode = v(.mode, hasSystemAudio ? .call : .room)
     }
 
     /// The transcript in use: the accurate one when it exists and is preferred.

@@ -35,6 +35,8 @@ final class AppState {
     /// Per-recording progress text while transcribing or summarizing.
     var progress: [UUID: String] = [:]
     var alert: String?
+    /// Files chosen or dropped in the library, waiting for the upload sheet.
+    var pendingImports: [URL] = []
 
     // Summary model
     var availableModels: [LlamaClient.ModelInfo] = []
@@ -101,6 +103,8 @@ final class AppState {
         rec.templateID = Prefs.defaultTemplateID
         rec.keepAudio = Prefs.keepAudio
         rec.options = Prefs.defaultOptions
+        rec.mode = Prefs.recordingMode
+        if rec.mode == .room { rec.title = "Room meeting \(formatter.string(from: Date()))" }
         if case .folder(let f) = filter { rec.folderID = f }
         recordings.insert(rec, at: 0)
         store.save(rec)
@@ -113,7 +117,7 @@ final class AppState {
         liveNames = [:]
         liveStatus = SpeechModelsStatus.loadingText
 
-        let live = LiveTranscriber()
+        let live = LiveTranscriber(mode: rec.mode)
         live.onChange = { [weak self, weak live] in
             guard let self, let live else { return }
             self.liveLines = live.lines
@@ -141,7 +145,7 @@ final class AppState {
             return
         }
 
-        if Prefs.captureSystemAudio {
+        if rec.mode == .call {
             let sys = SystemAudioRecorder()
             sys.onBuffer = { [weak live] b in live?.feed(b, from: LiveTranscriber.othersLabel) }
             sys.onFirstBuffer = { [weak self] date in
@@ -203,7 +207,9 @@ final class AppState {
 
     // MARK: - Processing
 
-    func transcribe(_ id: UUID, fallback: [LiveTranscriber.Line] = []) async {
+    /// - andSummarize: write the summary afterwards; nil follows Settings.
+    func transcribe(_ id: UUID, fallback: [LiveTranscriber.Line] = [], andSummarize: Bool? = nil) async {
+        let thenSummarize = andSummarize ?? Prefs.autoSummarize
         guard let rec = recording(id) else { return }
         update(id) { $0.status = .transcribing; $0.errorMessage = nil }
         let fm = FileManager.default
@@ -240,12 +246,12 @@ final class AppState {
 
         guard let done = recording(id), !done.segments.isEmpty else { return }
         if done.options.accuratePass {
-            await refine(id, thenSummarize: Prefs.autoSummarize)
+            await refine(id, thenSummarize: thenSummarize)
             return
         }
         releaseSpeechModelsIfIdle()
-        if Prefs.autoSummarize { summarize(id) }
-        else if !done.keepAudio { store.deleteAudio(id) }
+        if thenSummarize { summarize(id) }
+        else if !done.keepAudio, done.importedFileName == nil { store.deleteAudio(id) }
     }
 
     /// The accurate after-meeting pass on the llama.cpp audio model.
@@ -351,17 +357,33 @@ final class AppState {
 
     func cancelSummary(_ id: UUID) { summaryTasks[id]?.cancel() }
 
-    func importAudio(_ url: URL) {
-        var rec = Recording(title: url.deletingPathExtension().lastPathComponent)
+    /// Choices made when uploading audio files to the library.
+    struct ImportOptions {
+        var title: String?
+        var folderID: UUID?
+        var templateID: UUID = Prefs.defaultTemplateID
+        var processing: ProcessingOptions = Prefs.defaultOptions
+        var summarize: Bool = true
+    }
+
+    /// Uploads an audio or video file into the library, then transcribes and summarizes it
+    /// like a recording: speakers separated by voice, optional accurate pass, chosen template.
+    func importAudio(_ url: URL, options: ImportOptions? = nil) {
+        var opts = options ?? ImportOptions()
+        if options == nil, case .folder(let f) = filter { opts.folderID = f }
+        let name = opts.title?.trimmingCharacters(in: .whitespaces)
+        var rec = Recording(title: name?.isEmpty == false ? name! : url.deletingPathExtension().lastPathComponent)
         rec.importedFileName = url.lastPathComponent
-        rec.templateID = Prefs.defaultTemplateID
-        rec.options = Prefs.defaultOptions
-        if case .folder(let f) = filter { rec.folderID = f }
+        rec.templateID = opts.templateID
+        rec.options = opts.processing
+        rec.folderID = opts.folderID
+        rec.mode = .room
         rec.status = .transcribing
-        let dest = store.importedURL(rec.id, ext: url.pathExtension)
+        let dest = store.importedURL(rec.id, ext: url.pathExtension.isEmpty ? "audio" : url.pathExtension)
         do {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
             try FileManager.default.copyItem(at: url, to: dest)
         } catch {
             alert = "Could not import \(url.lastPathComponent): \(error.localizedDescription)"
@@ -373,7 +395,47 @@ final class AppState {
         recordings.insert(rec, at: 0)
         store.save(rec)
         selectedID = rec.id
-        Task { await transcribe(rec.id) }
+        let id = rec.id
+        let readable = rec.duration > 0
+        Task {
+            // Video and formats Core Audio can't read directly: take the sound track out first.
+            if !readable {
+                progress[id] = "Reading the audio…"
+                do {
+                    let m4a = store.importedURL(id, ext: "m4a")
+                    let duration = try await Self.extractAudio(from: dest, to: m4a)
+                    try? FileManager.default.removeItem(at: dest)
+                    update(id) {
+                        $0.importedFileName = ($0.importedFileName.map { ($0 as NSString).deletingPathExtension } ?? "imported") + ".m4a"
+                        $0.duration = duration
+                    }
+                } catch {
+                    progress[id] = nil
+                    update(id) { $0.status = .failed; $0.errorMessage = "Murmur could not read audio from this file: \(error.localizedDescription)" }
+                    return
+                }
+            }
+            await transcribe(id, andSummarize: opts.summarize)
+        }
+    }
+
+    /// Writes the sound of an audio or video file to an .m4a and returns its length in seconds.
+    private static func extractAudio(from source: URL, to target: URL) async throws -> TimeInterval {
+        let asset = AVURLAsset(url: source)
+        let tracks = try await asset.loadTracks(withMediaType: .audio)
+        guard !tracks.isEmpty else {
+            throw RecorderError.message("The file has no sound track.")
+        }
+        guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else {
+            throw RecorderError.message("This file type is not supported.")
+        }
+        try? FileManager.default.removeItem(at: target)
+        session.outputURL = target
+        session.outputFileType = .m4a
+        await session.export()
+        if let error = session.error { throw error }
+        guard session.status == .completed else { throw RecorderError.message("Converting the audio did not finish.") }
+        return try await asset.load(.duration).seconds
     }
 
     // MARK: - Library actions

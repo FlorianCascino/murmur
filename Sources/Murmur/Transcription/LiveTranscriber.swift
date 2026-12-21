@@ -38,6 +38,7 @@ final class LiveTranscriber {
 
     nonisolated static let youLabel = "You"
     nonisolated static let othersLabel = "Others"
+    nonisolated static let roomLabel = "In the room"
 
     private typealias Feed = (stream: AsyncStream<AVAudioPCMBuffer>, cont: AsyncStream<AVAudioPCMBuffer>.Continuation)
     /// Buffers go through a stream so they reach the recognizer in order.
@@ -66,8 +67,20 @@ final class LiveTranscriber {
     private var lastSpeaker: [String: String] = [:]
     private var prefixes: [String: String] = [:]
 
+    /// Call: your mic is "You", the call's audio "Others". Room: everyone is on the mic.
+    let mode: RecordingMode
+    init(mode: RecordingMode = .call) { self.mode = mode }
+
+    /// The sources that are listened to in this mode.
+    private var labels: [String] { mode == .room ? [Self.youLabel] : [Self.youLabel, Self.othersLabel] }
+
+    /// What a source is called when its voices are not told apart.
+    private func plainName(_ label: String) -> String {
+        mode == .room && label == Self.youLabel ? Self.roomLabel : label
+    }
+
     /// The name shown for a source's unsettled words.
-    func currentName(for label: String) -> String { lastSpeaker[label] ?? label }
+    func currentName(for label: String) -> String { lastSpeaker[label] ?? plainName(label) }
 
     func start(startDate: Date) async throws {
         self.startDate = startDate
@@ -77,8 +90,10 @@ final class LiveTranscriber {
         // Speaker separation loads beside the recognizer and joins in when ready.
         prefixes = [:]
         if Prefs.liveSpeakerSeparation {
-            prefixes[Self.othersLabel] = "Speaker"
-            if Prefs.sharedMicrophone { prefixes[Self.youLabel] = "In the room" }
+            switch mode {
+            case .call: prefixes[Self.othersLabel] = "Speaker"
+            case .room: prefixes[Self.youLabel] = "Speaker"
+            }
         }
         let diarizerEngine = Prefs.liveDiarizer
         for label in prefixes.keys {
@@ -94,7 +109,7 @@ final class LiveTranscriber {
 
     private func startUnified() async throws {
         let language = NemotronUnifiedLanguage(rawValue: Prefs.liveLanguage) ?? .auto
-        for label in [Self.youLabel, Self.othersLabel] {
+        for label in labels {
             let manager = StreamingUnifiedAsrManager(config: UnifiedConfig(family: .nemotronMultilingual(language)))
             try await manager.loadModels()
             unified[label] = manager
@@ -116,7 +131,7 @@ final class LiveTranscriber {
 
     private func startSliding() async throws {
         let models = try await SpeechModels.shared.asr()
-        for (label, source) in [(Self.youLabel, AudioSource.microphone), (Self.othersLabel, AudioSource.system)] {
+        for (label, source) in [(Self.youLabel, AudioSource.microphone), (Self.othersLabel, AudioSource.system)] where labels.contains(label) {
             let manager = SlidingWindowAsrManager(config: .streaming)
             try await manager.loadModels(models)
             let updates = await manager.transcriptionUpdates
@@ -176,9 +191,9 @@ final class LiveTranscriber {
             if separated, let prefix = prefixes[label], let n = slot?.speaker(from: w.startTime, to: w.endTime) {
                 speaker = "\(prefix) \(n + 1)"
             } else if separated {
-                speaker = lastSpeaker[label] ?? label
+                speaker = lastSpeaker[label] ?? plainName(label)
             } else {
-                speaker = label
+                speaker = plainName(label)
             }
             lastSpeaker[label] = speaker
             append(w.word.trimmingCharacters(in: .whitespaces), speaker: speaker, at: w.startTime)
@@ -227,9 +242,9 @@ final class LiveTranscriber {
         }
         if let last = times.last, !pool.isEmpty { assignedUntil[label] = last }
         for (word, t) in zip(words, times) {
-            var speaker = label
+            var speaker = plainName(label)
             if separated, let prefix = prefixes[label] {
-                speaker = slot?.speaker(from: t, to: t + 0.4).map { "\(prefix) \($0 + 1)" } ?? lastSpeaker[label] ?? label
+                speaker = slot?.speaker(from: t, to: t + 0.4).map { "\(prefix) \($0 + 1)" } ?? lastSpeaker[label] ?? plainName(label)
             }
             lastSpeaker[label] = speaker
             append(word, speaker: speaker, at: t)

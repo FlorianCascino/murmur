@@ -88,7 +88,9 @@ struct LiveWindowView: View {
             }
             .overlay {
                 if state.liveLines.isEmpty && state.liveVolatile.values.allSatisfy(\.isEmpty) {
-                    Text("Words appear here a second or two after someone speaks. Your microphone is You; voices from the call are numbered. Click a name to rename it.")
+                    Text(state.recording(state.activeID)?.mode == .room
+                         ? "Words appear here a second or two after someone speaks. Voices in the room are numbered. Click a name to rename it."
+                         : "Words appear here a second or two after someone speaks. Your microphone is You; voices from the call are numbered. Click a name to rename it.")
                         .font(.callout)
                         .multilineTextAlignment(.center)
                         .foregroundStyle(.secondary)

@@ -7,8 +7,11 @@ notes with **your own llama.cpp models**.
   lines. The speech model loads when you press Record and is released afterwards. The
   library window (folders, sorting, search) opens from the panel.
 
-- **Recording:** your microphone ("You") plus the Mac's system audio ("Others", i.e. the
-  other side of a Teams/Zoom call), captured with a Core Audio process tap.
+- **Recording modes** (chosen in the menu bar panel before you record):
+  - **Call:** your microphone ("You") plus the Mac's system audio (the other side of a
+    Teams/Zoom call, split by voice), captured with a Core Audio process tap.
+  - **In the room:** several people share the Mac's microphone; their voices are told
+    apart (Speaker 1, Speaker 2…). No call audio is recorded.
 - **Live preview:** words appear a few seconds after they're spoken (Parakeet v3 via
   [FluidAudio](https://github.com/FluidInference/FluidAudio), on the Neural Engine).
 - **Final transcript:** after you stop, each track is transcribed again in full and the
@@ -23,7 +26,10 @@ notes with **your own llama.cpp models**.
   recognised from the microphone track and labelled "You".
 - **Speaker separation:** Standard (pyannote) or Nemotron 3 Diarization, per recording.
 - **Folders:** drag recordings onto folders; sort by date, title or length.
-- **Import:** drop an audio/video file on the window.
+- **Upload audio:** in the library (toolbar, ⌘U, or drop files on the window) or from the
+  menu bar panel. Choose title, folder, speaker separation, accurate pass and template;
+  Murmur transcribes and summarizes the file like a recording. Video files are reduced to
+  their sound track first.
 - **Export:** Markdown (summary, transcript or both) or copy to clipboard.
 
 Data lives in `~/Library/Application Support/Murmur/`.
