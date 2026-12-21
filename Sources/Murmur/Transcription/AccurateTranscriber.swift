@@ -12,6 +12,10 @@ struct AccurateTranscriber {
     var maxMinutesPerRequest: Int
     /// Extra context for the model: names, jargon (from the recording's notes).
     var context: String
+    /// Nemotron 3.5 Transcribe run by Murmur, or a model on the llama.cpp server.
+    var engine: AccurateEngine = .llamaServer
+    /// Language code for the built-in Nemotron ("auto" or empty = let the model decide).
+    var language: String?
 
     static let sampleRate = 16_000
 
@@ -50,6 +54,10 @@ struct AccurateTranscriber {
         guard !mixed.isEmpty else { return Result(segments: [], raw: "") }
         var raw = ""
 
+        if engine == .nemotron {
+            return try await transcribeWithNemotron(mixed, micSpeech: micSpeech, progress: progress)
+        }
+
         let partLength = max(1, maxMinutesPerRequest) * 60 * Self.sampleRate
         let partCount = (mixed.count + partLength - 1) / partLength
         var all: [TranscriptSegment] = []
@@ -68,6 +76,31 @@ struct AccurateTranscriber {
             all += TranscriptParser.parse(text, offset: offset, duration: duration)
         }
         all = TranscriptAligner.align(all, to: reference)
+        return Result(segments: Self.nameYou(all, micSpeech: micSpeech), raw: raw)
+    }
+
+    /// Built-in Nemotron 3.5 Transcribe: word times and speakers come from the model itself, so
+    /// no alignment to the standard transcript is needed. It takes up to an hour per request.
+    private func transcribeWithNemotron(_ mixed: [Float], micSpeech: [ClosedRange<TimeInterval>],
+                                        progress: @escaping @Sendable (String) -> Void) async throws -> Result {
+        let engine = NemotronTranscribe.shared
+        try await engine.start(progress: progress)
+        let partLength = 55 * 60 * Self.sampleRate
+        let partCount = (mixed.count + partLength - 1) / partLength
+        var all: [TranscriptSegment] = []
+        var raw = ""
+        for part in 0..<partCount {
+            try Task.checkCancellation()
+            let startIndex = part * partLength
+            let slice = Array(mixed[startIndex..<min(mixed.count, startIndex + partLength)])
+            let offset = Double(startIndex) / Double(Self.sampleRate)
+            progress(partCount == 1
+                     ? "Transcribing with Nemotron 3.5 Transcribe (this can take a while)…"
+                     : "Transcribing part \(part + 1) of \(partCount) with Nemotron 3.5 Transcribe…")
+            let out = try await engine.transcribe(wav: Self.wavData(slice), language: language)
+            raw += (raw.isEmpty ? "" : "\n\n--- part \(part + 1) ---\n\n") + out.raw
+            all += out.segments.map { var s = $0; s.start += offset; s.end += offset; return s }
+        }
         return Result(segments: Self.nameYou(all, micSpeech: micSpeech), raw: raw)
     }
 

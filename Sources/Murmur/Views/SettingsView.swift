@@ -222,7 +222,7 @@ struct RecordingSettings: View {
     }
 }
 
-/// The optional accurate pass: an audio model (e.g. Nemotron 3.5 Transcribe) on llama.cpp.
+/// The optional accurate pass: built-in Nemotron 3.5 Transcribe, or an audio model on llama.cpp.
 struct TranscriptionSettings: View {
     @Environment(AppState.self) private var state
     @State private var model = Prefs.transcriptionModel
@@ -230,6 +230,7 @@ struct TranscriptionSettings: View {
     @State private var maxMinutes = Prefs.maxMinutesPerRequest
     @State private var accurate = Prefs.defaultAccuratePass
     @State private var engine = Prefs.defaultSpeakerEngine
+    @State private var accurateEngine = Prefs.accurateEngine
     @State private var testResult = ""
     @State private var testing = false
 
@@ -249,50 +250,170 @@ struct TranscriptionSettings: View {
             }
 
             Section {
-                if state.availableModels.isEmpty {
-                    TextField("Audio model name (as the server knows it)", text: $model)
-                        .onSubmit { Prefs.transcriptionModel = model }
-                } else {
-                    Picker("Audio model", selection: $model) {
-                        Text("Choose…").tag("")
-                        ForEach(state.availableModels.filter(\.acceptsAudio) + state.availableModels.filter { !$0.acceptsAudio }) { m in
-                            Text(ModelLabel.text(m, markAudio: true)).tag(m.id)
-                        }
-                        if !model.isEmpty && !state.availableModels.contains(where: { $0.id == model }) {
-                            Text(model).tag(model)
-                        }
-                    }
-                    .onChange(of: model) { Prefs.transcriptionModel = model }
+                Picker("Accurate pass runs on", selection: $accurateEngine) {
+                    ForEach(AccurateEngine.allCases) { Text($0.title).tag($0) }
                 }
-                TextField("Server address (empty = same as Summary model)", text: $serverURL)
-                    .onSubmit { Prefs.transcriptionServerURL = serverURL }
-                Stepper(value: $maxMinutes, in: 5...60, step: 5) {
-                    LabeledContent("Audio per request", value: "\(maxMinutes) min")
-                }
-                .onChange(of: maxMinutes) { Prefs.maxMinutesPerRequest = maxMinutes }
-                HStack {
-                    Button(testing ? "Testing…" : "Test connection") {
-                        Prefs.transcriptionModel = model
-                        Prefs.transcriptionServerURL = serverURL
-                        testing = true
-                        Task { testResult = await state.testTranscriptionModel(); testing = false }
-                    }
-                    .disabled(testing)
-                    Button("Refresh model list") { Task { await state.refreshModels() } }
-                }
-                if !testResult.isEmpty {
-                    Text(testResult).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                }
+                .onChange(of: accurateEngine) { Prefs.accurateEngine = accurateEngine; testResult = "" }
             } header: {
-                Text("Accurate pass (audio model on llama.cpp)")
+                Text("Accurate pass")
             } footer: {
-                Text("""
-                After the meeting, Murmur sends the full audio to this model through the server's /v1/audio/transcriptions endpoint and asks for a transcript with speakers. Made for NVIDIA Nemotron 3.5 Transcribe; Qwen3-ASR and VibeVoice-ASR work too. The server must load the model with its audio projector (mmproj), e.g. `llama service start` with the model in your Hugging Face cache, or `llama-server -m model.gguf --mmproj mmproj.gguf`. Longer meetings are sent in parts; speaker numbers can restart between parts.
-                """)
+                Text("After the meeting, Murmur can transcribe the whole recording again with a large audio model: better words, and speakers with exact times. The standard transcript stays available.")
+            }
+
+            if accurateEngine == .nemotron {
+                NemotronSettings(testResult: $testResult, testing: $testing)
+            } else {
+                llamaSection
             }
         }
         .formStyle(.grouped)
         .onChange(of: state.availableModels) { model = Prefs.transcriptionModel }
+    }
+
+    private var llamaSection: some View {
+        Section {
+            if state.availableModels.isEmpty {
+                TextField("Audio model name (as the server knows it)", text: $model)
+                    .onSubmit { Prefs.transcriptionModel = model }
+            } else {
+                Picker("Audio model", selection: $model) {
+                    Text("Choose…").tag("")
+                    ForEach(state.availableModels.filter(\.acceptsAudio) + state.availableModels.filter { !$0.acceptsAudio }) { m in
+                        Text(ModelLabel.text(m, markAudio: true)).tag(m.id)
+                    }
+                    if !model.isEmpty && !state.availableModels.contains(where: { $0.id == model }) {
+                        Text(model).tag(model)
+                    }
+                }
+                .onChange(of: model) { Prefs.transcriptionModel = model }
+            }
+            TextField("Server address (empty = same as Summary model)", text: $serverURL)
+                .onSubmit { Prefs.transcriptionServerURL = serverURL }
+            Stepper(value: $maxMinutes, in: 5...60, step: 5) {
+                LabeledContent("Audio per request", value: "\(maxMinutes) min")
+            }
+            .onChange(of: maxMinutes) { Prefs.maxMinutesPerRequest = maxMinutes }
+            HStack {
+                Button(testing ? "Testing…" : "Test connection") {
+                    Prefs.transcriptionModel = model
+                    Prefs.transcriptionServerURL = serverURL
+                    testing = true
+                    Task { testResult = await state.testTranscriptionModel(); testing = false }
+                }
+                .disabled(testing)
+                Button("Refresh model list") { Task { await state.refreshModels() } }
+            }
+            if !testResult.isEmpty {
+                Text(testResult).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+        } header: {
+            Text("Audio model on the llama.cpp server")
+        } footer: {
+            Text("""
+            For audio models that llama.cpp itself can run, such as Qwen3-ASR or VibeVoice-ASR: load the model with its audio projector (mmproj) on your llama.cpp server. Murmur sends the audio to /v1/audio/transcriptions and asks for a transcript with speakers. Longer meetings are sent in parts; speaker numbers can restart between parts. Nemotron 3.5 Transcribe does not run in llama.cpp: choose the built-in option above for it.
+            """)
+        }
+    }
+}
+
+/// Install, download and test the built-in Nemotron 3.5 Transcribe.
+struct NemotronSettings: View {
+    @Environment(AppState.self) private var state
+    @State private var nemo = NemotronTranscribe.shared
+    @State private var quant = NemotronTranscribe.shared.selectedQuant
+    @State private var refresh = 0
+    @Binding var testResult: String
+    @Binding var testing: Bool
+
+    var body: some View {
+        let _ = refresh
+        let downloaded = NemotronTranscribe.decoderPath(quant) != nil
+        Section {
+            LabeledContent("Runtime (NVIDIA NeMo-Speech.cpp)") {
+                if let path = nemo.runtimePath {
+                    Label("Installed", systemImage: "checkmark.circle.fill").foregroundStyle(.green).help(path)
+                } else {
+                    Button(nemo.installing ? "Installing…" : "Install") { Task { await nemo.installRuntime() } }
+                        .disabled(nemo.installing)
+                }
+            }
+            if nemo.installing || (nemo.runtimePath == nil && !nemo.installLog.isEmpty) {
+                ScrollView {
+                    Text(nemo.installLog).font(.caption.monospaced()).frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                }
+                .frame(height: 90)
+            }
+
+            Picker("Model size", selection: $quant) {
+                ForEach(NemotronTranscribe.Quant.allCases) { q in
+                    Text(q.title + (q == .recommended ? "  (fits this Mac)" : "")
+                         + (NemotronTranscribe.decoderPath(q) != nil ? "  ✓" : "")).tag(q)
+                }
+            }
+            .onChange(of: quant) { nemo.selectedQuant = quant; nemo.stop() }
+
+            if let file = nemo.downloading {
+                VStack(alignment: .leading, spacing: 4) {
+                    ProgressView(value: nemo.downloadFraction)
+                    HStack {
+                        Text("\(file) · \(nemo.downloadDetail)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Spacer()
+                        Button("Cancel") { nemo.cancelDownload() }
+                    }
+                }
+            } else if downloaded {
+                LabeledContent("Model files") {
+                    HStack {
+                        Label("Downloaded", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                        Button("Show in Finder") {
+                            if let url = NemotronTranscribe.decoderPath(quant) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                        }
+                    }
+                }
+            } else {
+                LabeledContent("Model files") {
+                    Button(String(format: "Download (%.1f GB)", quant.gigabytes + (NemotronTranscribe.hasEncoder() ? 0 : NemotronTranscribe.encoderGB))) {
+                        nemo.download(quant)
+                    }
+                }
+            }
+            let others = NemotronTranscribe.installedQuants.filter { $0 != quant }
+            if !others.isEmpty, nemo.downloading == nil {
+                LabeledContent("Other sizes on disk") {
+                    HStack {
+                        ForEach(others) { q in
+                            Button("Delete \(q.rawValue)") { nemo.deleteModel(q); refresh += 1 }
+                        }
+                    }
+                }
+            }
+            if !nemo.status.isEmpty {
+                Text(nemo.status).font(.caption).foregroundStyle(.secondary)
+            }
+
+            HStack {
+                Button(testing ? "Loading and testing…" : "Test") {
+                    testing = true
+                    Task { testResult = await state.testTranscriptionModel(); testing = false; refresh += 1 }
+                }
+                .disabled(testing || !nemo.isReady || nemo.downloading != nil)
+                if nemo.serverRunning {
+                    Button("Unload") { nemo.stop() }
+                    Text("Loaded").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if !testResult.isEmpty {
+                Text(testResult).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+        } header: {
+            Text("Nemotron 3.5 Transcribe")
+        } footer: {
+            Text("""
+            NVIDIA's 30B speech model (\(NemotronTranscribe.repo)). It consists of two files: the speech encoder (1.7 GB) and the decoder in the size you pick; both go to ~/Library/Application Support/Murmur/Models. llama.cpp can't run the encoder, so Murmur runs it with NVIDIA's NeMo-Speech.cpp on port \(NemotronTranscribe.port). Murmur starts it only for the accurate pass and unloads it afterwards; your summary model is unloaded meanwhile to free memory. Up to 8 speakers, with word times. Language: as set under Recording › Live transcript (Detect automatically lets the model choose).
+            """)
+        }
+        .onChange(of: nemo.downloading) { refresh += 1 }
     }
 }
 

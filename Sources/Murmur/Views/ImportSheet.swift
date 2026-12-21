@@ -52,7 +52,8 @@ struct ImportSheet: View {
                 }
                 Toggle("Accurate pass with the audio model", isOn: $accurate)
                 if accurate {
-                    Text(Prefs.transcriptionModel.isEmpty
+                    Text(Prefs.accurateEngine == .nemotron ? NemotronTranscribe.shared.summary
+                         : Prefs.transcriptionModel.isEmpty
                          ? "No audio model chosen yet (Settings › Transcription); the server's own model is used."
                          : "Model: \(Prefs.transcriptionModel)")
                         .font(.caption).foregroundStyle(.secondary)

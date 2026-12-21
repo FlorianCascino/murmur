@@ -170,7 +170,13 @@ struct MenuBarView: View {
                             .onChange(of: summaryModel) { Prefs.summaryChoice = summaryModel }
                             .help("No summary: recordings are only transcribed. You can still write a summary later from the library.")
                     }
-                    if accurate {
+                    if accurate && Prefs.accurateEngine == .nemotron {
+                        SettingRow("Audio") {
+                            Text(NemotronTranscribe.shared.isReady ? "Nemotron 3.5 \(NemotronTranscribe.shared.selectedQuant.rawValue)" : "Nemotron: set up in Settings")
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                .help(NemotronTranscribe.shared.summary)
+                        }
+                    } else if accurate {
                         SettingRow("Audio") {
                             CompactMenu(selection: $audioModel,
                                         options: [("", "Choose…")] + state.availableModels.filter(\.acceptsAudio).map { ($0.id, ModelLabel.text($0)) },

@@ -64,6 +64,21 @@ enum Prefs {
         }
         set { d.set(newValue.rawValue, forKey: "recordingMode") }
     }
+    /// What runs the accurate after-meeting pass.
+    static var accurateEngine: AccurateEngine {
+        get { d.string(forKey: "accurateEngine").flatMap(AccurateEngine.init(rawValue:)) ?? .nemotron }
+        set { d.set(newValue.rawValue, forKey: "accurateEngine") }
+    }
+    /// Decoder size of Nemotron 3.5 Transcribe (see NemotronTranscribe.Quant); empty = fits this Mac.
+    static var nemotronQuant: String {
+        get { d.string(forKey: "nemotronQuant") ?? "" }
+        set { d.set(newValue, forKey: "nemotronQuant") }
+    }
+    /// Path to NeMo-Speech.cpp's `nemo-speech`; empty = the usual places.
+    static var nemoSpeechBinary: String {
+        get { d.string(forKey: "nemoSpeechBinary") ?? "" }
+        set { d.set(newValue, forKey: "nemoSpeechBinary") }
+    }
     /// Audio model on the llama.cpp server for the accurate after-meeting pass.
     static var transcriptionModel: String {
         get { d.string(forKey: "transcriptionModel") ?? "" }
@@ -160,5 +175,20 @@ enum Prefs {
     static var defaultTemplateID: UUID {
         get { d.string(forKey: "defaultTemplate").flatMap(UUID.init(uuidString:)) ?? SummaryTemplate.meetingID }
         set { d.set(newValue.uuidString, forKey: "defaultTemplate") }
+    }
+}
+
+/// Engines for the accurate pass.
+enum AccurateEngine: String, CaseIterable, Identifiable {
+    /// NVIDIA Nemotron 3.5 Transcribe, run by Murmur through NeMo-Speech.cpp.
+    case nemotron
+    /// Any audio model on the llama.cpp server (Qwen3-ASR, VibeVoice-ASR, …).
+    case llamaServer
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .nemotron: "Nemotron 3.5 Transcribe (built in)"
+        case .llamaServer: "Audio model on the llama.cpp server"
+        }
     }
 }
