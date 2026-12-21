@@ -158,7 +158,7 @@ struct TemplateSettings: View {
 }
 
 struct RecordingSettings: View {
-    @State private var system = Prefs.captureSystemAudio
+    @State private var mode = Prefs.recordingMode
     @State private var keepAudio = Prefs.keepAudio
     @State private var keepLoaded = Prefs.keepSpeechModelLoaded
     @State private var openAtLaunch = Prefs.openLibraryAtLaunch
@@ -166,12 +166,18 @@ struct RecordingSettings: View {
     @State private var liveLanguage = Prefs.liveLanguage
     @State private var separate = Prefs.liveSpeakerSeparation
     @State private var diarizer = Prefs.liveDiarizer
-    @State private var sharedMic = Prefs.sharedMicrophone
 
     var body: some View {
         Form {
-            Toggle("Capture system audio (the other people on a call)", isOn: $system)
-                .onChange(of: system) { Prefs.captureSystemAudio = system }
+            Picker("Recording mode", selection: $mode) {
+                ForEach(RecordingMode.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .onChange(of: mode) { Prefs.recordingMode = mode }
+            Text(mode == .call
+                 ? "Call: your microphone is You; the Mac's audio (Teams, Zoom…) is recorded as the other participants and split by voice."
+                 : "In the room: everyone speaks into this Mac's microphone and the voices are told apart. Call audio is not recorded.")
+                .font(.caption).foregroundStyle(.secondary)
             Toggle("Keep audio files after transcribing", isOn: $keepAudio)
                 .onChange(of: keepAudio) { Prefs.keepAudio = keepAudio }
             Text("Off: audio is deleted once the transcript and summary are ready. Transcripts and summaries are always kept.")
@@ -197,8 +203,6 @@ struct RecordingSettings: View {
                         ForEach(LiveDiarizerEngine.allCases) { Text($0.title).tag($0) }
                     }
                     .onChange(of: diarizer) { Prefs.liveDiarizer = diarizer }
-                    Toggle("Several people share this Mac's microphone (meeting in a room)", isOn: $sharedMic)
-                        .onChange(of: sharedMic) { Prefs.sharedMicrophone = sharedMic }
                 }
                 Text("These models run on the Neural Engine and download from Hugging Face the first time (a few hundred MB). They load when you press Record. The saved transcript is made again after the meeting with Parakeet and the speaker engine of the recording.")
                     .font(.caption).foregroundStyle(.secondary)

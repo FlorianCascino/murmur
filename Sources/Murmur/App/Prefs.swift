@@ -41,6 +41,15 @@ enum Prefs {
         get { d.object(forKey: "captureSystemAudio") as? Bool ?? true }
         set { d.set(newValue, forKey: "captureSystemAudio") }
     }
+    /// Call (you on the mic, others through system audio) or room (shared microphone).
+    /// Older versions stored this as two switches; they decide the first default.
+    static var recordingMode: RecordingMode {
+        get {
+            if let m = d.string(forKey: "recordingMode").flatMap(RecordingMode.init(rawValue:)) { return m }
+            return sharedMicrophone || !captureSystemAudio ? .room : .call
+        }
+        set { d.set(newValue.rawValue, forKey: "recordingMode") }
+    }
     /// Audio model on the llama.cpp server for the accurate after-meeting pass.
     static var transcriptionModel: String {
         get { d.string(forKey: "transcriptionModel") ?? "" }

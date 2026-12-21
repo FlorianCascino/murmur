@@ -7,7 +7,7 @@ struct MenuBarView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
     @State private var accurate = Prefs.defaultAccuratePass
-    @State private var callAudio = Prefs.captureSystemAudio
+    @State private var mode = Prefs.recordingMode
     @State private var summaryModel = Prefs.model
     @State private var audioModel = Prefs.transcriptionModel
     @State private var templateID = Prefs.defaultTemplateID
@@ -75,6 +75,10 @@ struct MenuBarView: View {
                 }
                 .fixedSize()
                 Spacer()
+                IconButton(systemImage: "waveform.badge.plus", help: "Upload an audio file to transcribe and summarize") {
+                    UploadPicker.choose(into: state)
+                    if !state.pendingImports.isEmpty { open(nil) }
+                }
                 IconButton(systemImage: "captions.bubble", help: "Live transcript window (⇧⌘L)") { LiveWindow.open(openWindow) }
                 IconButton(systemImage: "text.magnifyingglass", help: "Search all meetings (⇧⌘F)") { SearchWindow.open(openWindow) }
                 IconButton(systemImage: "gearshape", help: "Settings") { MurmurWindows.openSettings(openSettings) }
@@ -89,6 +93,7 @@ struct MenuBarView: View {
             Updater.shared.check()
             if state.availableModels.isEmpty { await state.refreshModels() }
             summaryModel = Prefs.model; audioModel = Prefs.transcriptionModel; templateID = Prefs.defaultTemplateID
+            mode = Prefs.recordingMode; accurate = Prefs.defaultAccuratePass
         }
     }
 
@@ -105,7 +110,8 @@ struct MenuBarView: View {
                     Text("Recording, click to stop").font(.caption).foregroundStyle(.secondary)
                 } else {
                     Text("Murmur").font(.headline)
-                    Text("Click to record a meeting").font(.caption).foregroundStyle(.secondary)
+                    Text(mode == .room ? "Click to record a meeting in the room" : "Click to record a call")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
             Spacer(minLength: 0)
@@ -118,19 +124,31 @@ struct MenuBarView: View {
 
     private var idleOptions: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                OptionChip(title: "Call audio", systemImage: "speaker.wave.2.fill", isOn: $callAudio)
-                    .onChange(of: callAudio) { Prefs.captureSystemAudio = callAudio }
-                    .help("Also record what the Mac plays: the other side of Teams or Zoom")
-                OptionChip(title: "Accurate pass", systemImage: "checkmark.seal.fill", isOn: $accurate)
-                    .onChange(of: accurate) { Prefs.defaultAccuratePass = accurate }
-                    .help("After the meeting, re-transcribe with your audio model for better text and speakers")
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    ForEach(RecordingMode.allCases) { m in
+                        OptionChip(title: m.title, systemImage: m.systemImage,
+                                   isOn: Binding(get: { mode == m }, set: { if $0 { mode = m } }))
+                            .help(m.detail)
+                            .accessibilityAddTraits(mode == m ? .isSelected : [])
+                    }
+                }
+                Text(mode.detail).font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.tail)
+                    .padding(.horizontal, 6)
             }
             .padding(6)
+            .onChange(of: mode) { Prefs.recordingMode = mode }
 
             Divider().padding(.horizontal, S.inset)
 
             VStack(spacing: 2) {
+                SettingRow("Accurate pass") {
+                    Toggle("", isOn: $accurate)
+                        .labelsHidden().toggleStyle(.switch).controlSize(.mini)
+                        .onChange(of: accurate) { Prefs.defaultAccuratePass = accurate }
+                        .help("After the meeting, re-transcribe with your audio model for better text and speakers")
+                }
                 SettingRow("Template") {
                     CompactMenu(selection: $templateID,
                                 options: state.templates.map { ($0.id, $0.name) },

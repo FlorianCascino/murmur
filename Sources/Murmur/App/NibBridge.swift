@@ -73,6 +73,7 @@ final class NibBridge {
         guard let state else { return }
         switch info["action"] {
         case "start":
+            if let m = info["mode"].flatMap(RecordingMode.init(rawValue:)) { Prefs.recordingMode = m }
             if !state.isRecording { Task { await state.startRecording() } }
         case "stop":
             if state.isRecording { Task { await state.stopRecording() } }

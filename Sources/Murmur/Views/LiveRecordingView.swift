@@ -55,7 +55,9 @@ struct LiveRecordingView: View {
             }
             .overlay {
                 if state.liveLines.isEmpty && state.liveVolatile.values.allSatisfy(\.isEmpty) {
-                    Text("Words appear here a few seconds after someone speaks.\nYour microphone is labelled You; the call's audio is labelled Others.")
+                    Text(state.recording(state.activeID)?.mode == .room
+                         ? "Words appear here a few seconds after someone speaks.\nEveryone in the room is on the microphone; voices are numbered."
+                         : "Words appear here a few seconds after someone speaks.\nYour microphone is labelled You; the call's audio is labelled Others.")
                         .multilineTextAlignment(.center)
                         .foregroundStyle(.secondary)
                 }
