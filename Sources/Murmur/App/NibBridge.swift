@@ -19,8 +19,10 @@ final class NibBridge {
     /// Bound to the MenuBarExtra.
     var showMenuBarIcon = true
 
-    /// Set by the library window when it first appears, so Nib can open it later.
+    /// Set by the library window when it first appears (SwiftUI opens it at launch), so
+    /// Nib can open Murmur's windows and Settings later.
     @ObservationIgnored var openWindow: OpenWindowAction?
+    @ObservationIgnored var openSettings: OpenSettingsAction?
 
     @ObservationIgnored private weak var state: AppState?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
@@ -85,10 +87,43 @@ final class NibBridge {
         case "hosted":
             hosted = info["value"] != "0"
             updateIcon()
+        case "set":
+            apply(key: info["key"] ?? "", value: info["value"] ?? "")
+        case "models":
+            Task { await state.refreshModels(); post(force: true) }
+        case "upload":
+            UploadPicker.choose(into: state)
+            if !state.pendingImports.isEmpty { openLibrary() }
+        case "live":
+            if let openWindow { LiveWindow.open(openWindow) }
+        case "search":
+            if let openWindow { SearchWindow.open(openWindow) }
+        case "settings":
+            if let openSettings { MurmurWindows.openSettings(openSettings) }
+        case "quit":
+            NSApp.terminate(nil)
         default:
             break
         }
         post(force: true)
+    }
+
+    /// The same choices as the menu bar panel; they are stored in Prefs, so both stay in step.
+    private func apply(key: String, value: String) {
+        switch key {
+        case "mode":
+            if let mode = RecordingMode(rawValue: value) { Prefs.recordingMode = mode }
+        case "accurate":
+            Prefs.defaultAccuratePass = value == "1"
+        case "template":
+            if let id = UUID(uuidString: value) { Prefs.defaultTemplateID = id }
+        case "summaryModel":
+            Prefs.model = value
+        case "audioModel":
+            Prefs.transcriptionModel = value
+        default:
+            break
+        }
     }
 
     private func openLibrary() {
@@ -135,6 +170,18 @@ final class NibBridge {
             .filter { $0.status == .ready || $0.status == .failed }
             .sorted { $0.createdAt > $1.createdAt }
             .prefix(4)
+        // The panel's choices, so Nib can show the same controls.
+        let mode = Prefs.recordingMode
+        info["mode"] = mode.rawValue
+        info["modeDetail"] = mode.detail
+        info["accurate"] = Prefs.defaultAccuratePass ? "1" : "0"
+        info["template"] = Prefs.defaultTemplateID.uuidString
+        info["templates"] = state.templates.map { "\($0.id.uuidString)\t\(clean($0.name))" }.joined(separator: "\n")
+        info["summaryModel"] = Prefs.model
+        info["audioModel"] = Prefs.transcriptionModel
+        info["models"] = state.availableModels.map {
+            "\(clean($0.id))\t\(clean(ModelLabel.short($0.id)))\t\($0.status == "loaded" ? "1" : "0")\t\($0.acceptsAudio ? "1" : "0")"
+        }.joined(separator: "\n")
         info["recent"] = recent.map { "\($0.id.uuidString)\t\(clean($0.title))\t\(Recording.clock($0.duration))" }
             .joined(separator: "\n")
         return info
