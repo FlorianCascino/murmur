@@ -103,7 +103,7 @@ struct LiveWindowView: View {
             Button("Rename") { if let r = renaming { state.liveNames[r] = renameText.isEmpty ? nil : renameText }; renaming = nil }
             Button("Cancel", role: .cancel) { renaming = nil }
         } message: {
-            Text("Shown in this live view. The saved transcript is made again when you stop; rename speakers there too.")
+            Text("Shown in this live view. The saved transcript is made again when you stop; Murmur carries the names over to it.")
         }
     }
 

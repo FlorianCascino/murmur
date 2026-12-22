@@ -100,6 +100,13 @@ struct Recording: Codable, Identifiable, Hashable {
     var micSpeechRanges: [[Double]]?
     var summary: String = ""
     var summaryModel: String?
+    /// The voice label behind each marker in `summary`: {S1} is the first (see SummaryNames).
+    var summarySpeakers: [String]?
+    /// Names given to voices. Segments keep their own label ("Speaker 2"), so names and colors
+    /// survive a new pass and also reach the summary.
+    var speakerNames: [String: String] = [:]
+    /// Set while the recording waits in the accurate pass queue.
+    var queuedForAccurate: Date?
     var errorMessage: String?
     /// Seconds between the start of the recording and the first audio of each track.
     var micOffset: TimeInterval = 0
@@ -125,6 +132,8 @@ struct Recording: Codable, Identifiable, Hashable {
         options = v(.options, ProcessingOptions()); folderID = v(.folderID, nil as UUID?)
         micSpeechRanges = v(.micSpeechRanges, nil as [[Double]]?)
         summary = v(.summary, ""); summaryModel = v(.summaryModel, nil as String?); errorMessage = v(.errorMessage, nil as String?)
+        summarySpeakers = v(.summarySpeakers, nil as [String]?); speakerNames = v(.speakerNames, [:])
+        queuedForAccurate = v(.queuedForAccurate, nil as Date?)
         micOffset = v(.micOffset, 0); systemOffset = v(.systemOffset, 0); hasMicAudio = v(.hasMicAudio, false)
         hasSystemAudio = v(.hasSystemAudio, false); importedFileName = v(.importedFileName, nil as String?); keepAudio = v(.keepAudio, true)
         mode = v(.mode, hasSystemAudio ? .call : .room)
@@ -139,17 +148,6 @@ struct Recording: Codable, Identifiable, Hashable {
         (micSpeechRanges ?? []).compactMap { $0.count == 2 && $0[1] >= $0[0] ? $0[0]...$0[1] : nil }
     }
     var hasAccurate: Bool { !(accurateSegments ?? []).isEmpty }
-
-    var speakers: [String] {
-        var seen: [String] = []
-        for s in activeSegments where !seen.contains(s.speaker) { seen.append(s.speaker) }
-        return seen
-    }
-
-    /// Plain-text transcript, as given to the summary model.
-    var transcriptText: String {
-        activeSegments.map { "[\(Self.clock($0.start))] \($0.speaker): \($0.text)" }.joined(separator: "\n")
-    }
 
     static func clock(_ t: TimeInterval) -> String {
         let s = Int(t.rounded())

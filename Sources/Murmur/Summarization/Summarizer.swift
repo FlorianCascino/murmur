@@ -11,17 +11,25 @@ struct Summarizer {
     You are a careful note-taker. You turn raw meeting transcripts into clear, accurate notes in Markdown.
     Rules:
     - Use only what is in the transcript. Never invent names, numbers, dates or decisions.
-    - Speaker labels such as "Speaker 2" or "Others" come from automatic voice separation and can be wrong; use real names only when people are named in the conversation.
+    - Speakers are marked {S1}, {S2} and so on. Whenever you mention a speaker, write that marker exactly, with its braces, also for owners of action items: "{S2} sends the report". The app replaces it with the person's name. Never write "Speaker 2" or a speaker's own name instead.
+    - The markers come from automatic voice separation and can be wrong. People who are only talked about have no marker; use their names.
     - The transcript is machine-made and has recognition errors; read through them sensibly.
     - Write in the language of the transcript unless the instructions say otherwise.
     - Output only the notes, with no preamble.
     """
 
-    func summarize(recording: Recording, template: SummaryTemplate,
+    /// - speakers: the voice label behind each marker ({S1} is the first).
+    func summarize(recording: Recording, speakers: [String], template: SummaryTemplate,
                    onProgress: @escaping @MainActor (String) -> Void) async throws -> String {
-        let transcript = recording.transcriptText
+        let transcript = recording.markedTranscript(speakers)
         let context = recording.notes.trimmingCharacters(in: .whitespacesAndNewlines)
-        let contextBlock = context.isEmpty ? "" : "\nContext from the person who recorded this:\n\(context)\n"
+        let known = speakers.enumerated().compactMap { i, label -> String? in
+            let mark = SummaryNames.marker(i)
+            if let name = recording.speakerNames[label] { return "\(mark) is \(name)." }
+            return label == LiveTranscriber.youLabel ? "\(mark) is the person who made this recording." : nil
+        }
+        let contextBlock = (known.isEmpty ? "" : "\n" + known.joined(separator: " ") + "\n")
+            + (context.isEmpty ? "" : "\nContext from the person who recorded this:\n\(context)\n")
 
         if transcript.count <= maxCharsPerRequest {
             let user = """

@@ -71,12 +71,13 @@ struct SegmentRow: View {
     let time: TimeInterval?
     let text: String
     var continued = false
+    var colorKey: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if !continued {
                 HStack(spacing: 8) {
-                    SpeakerChip(name: speaker, compact: true)
+                    SpeakerChip(name: speaker, colorKey: colorKey, compact: true)
                     if let time { Text(Recording.clock(time)).font(Theme.numeral).foregroundStyle(.tertiary) }
                 }
             }

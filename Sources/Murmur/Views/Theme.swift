@@ -137,14 +137,16 @@ struct VoiceBars: View {
 /// A speaker's name as a tinted glass chip.
 struct SpeakerChip: View {
     let name: String
+    /// The voice's own label, so its color stays when it gets a name.
+    var colorKey: String?
     var compact = false
 
     var body: some View {
         Text(name)
             .font(compact ? .caption.weight(.semibold) : .callout.weight(.semibold))
-            .foregroundStyle(SpeakerColor.color(for: name))
+            .foregroundStyle(SpeakerColor.color(for: colorKey ?? name))
             .padding(.horizontal, compact ? 8 : 10)
             .padding(.vertical, compact ? 2 : 4)
-            .glassCapsule(tint: SpeakerColor.color(for: name).opacity(0.25))
+            .glassCapsule(tint: SpeakerColor.color(for: colorKey ?? name).opacity(0.25))
     }
 }

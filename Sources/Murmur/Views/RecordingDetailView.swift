@@ -3,19 +3,22 @@ import SwiftUI
 struct RecordingDetailView: View {
     @Environment(AppState.self) private var state
     let recordingID: UUID
+    @State private var showError = false
 
     var body: some View {
         if let rec = state.recording(recordingID) {
             VStack(spacing: 0) {
                 header(rec)
-                HSplitView {
-                    TranscriptPane(rec: rec).frame(minWidth: 320)
+                SplitPanes {
+                    TranscriptPane(rec: rec)
+                } right: {
                     SummaryPane(rec: rec)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                         .glassSurface(22)
                         .padding(12)
-                        .frame(minWidth: 340)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .tint(Theme.accent)
         }
     }
@@ -32,7 +35,7 @@ struct RecordingDetailView: View {
                     Button("Summary only…") { Exporter.save(rec, kind: .summary) }
                     Button("Transcript only…") { Exporter.save(rec, kind: .transcript) }
                     Divider()
-                    Button("Copy summary") { Exporter.copy(rec.summary) }
+                    Button("Copy summary") { Exporter.copy(rec.summaryText) }
                     Button("Copy transcript") { Exporter.copy(Exporter.markdown(rec, kind: .transcript)) }
                 } label: { Label("Export", systemImage: "square.and.arrow.up") }
                     .fixedSize()
@@ -64,15 +67,22 @@ struct RecordingDetailView: View {
                     HStack(spacing: 6) { ProgressView().controlSize(.small); Text(p) }
                         .padding(.horizontal, 10).padding(.vertical, 3)
                         .glassCapsule(tint: Theme.accent.opacity(0.2))
+                } else if let err = rec.errorMessage {
+                    Button { showError = true } label: { Label(err, systemImage: "exclamationmark.triangle.fill") }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.orange)
+                        .help("Show the whole message")
+                        .popover(isPresented: $showError, arrowEdge: .bottom) {
+                            Text(err).lineLimit(nil).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                                .frame(width: 360, alignment: .leading).padding()
+                        }
                 }
             }
             .font(.callout)
             .foregroundStyle(.secondary)
-            if let err = rec.errorMessage {
-                Label(err, systemImage: "exclamationmark.triangle.fill")
-                    .font(.callout)
-                    .foregroundStyle(.orange)
-            }
+            .lineLimit(1)
+            // Always the same height, so progress and errors don't move the panes below.
+            .frame(height: 26)
         }
         .padding()
     }
@@ -91,13 +101,13 @@ struct TranscriptPane: View {
                 Text("Transcript").font(.headline)
                 if rec.hasAccurate {
                     Picker("Version", selection: Binding(get: { rec.preferredVersion }, set: { v in state.update(rec.id) { $0.preferredVersion = v } })) {
-                        Text("Standard").tag(TranscriptVersion.standard)
-                        Text("Accurate").tag(TranscriptVersion.accurate)
+                        Text("First version").tag(TranscriptVersion.standard)
+                        Text("Accurate pass").tag(TranscriptVersion.accurate)
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
                     .fixedSize()
-                    .help(rec.accurateModel.map { "Accurate transcript by \($0)" } ?? "")
+                    .help("Both are kept. The first version is by Parakeet" + (rec.accurateModel.map { ", the accurate pass by \($0)." } ?? "."))
                 }
                 Spacer()
                 TextField("Search", text: $search).textFieldStyle(.roundedBorder).frame(maxWidth: 160)
@@ -109,9 +119,11 @@ struct TranscriptPane: View {
                         GlassGroup(spacing: 6) {
                             HStack(spacing: 6) {
                                 ForEach(rec.speakers, id: \.self) { sp in
-                                    Button { renaming = sp; newName = sp } label: { SpeakerChip(name: sp, compact: true) }
-                                        .buttonStyle(.plain)
-                                        .help("Rename \(sp)")
+                                    Button { renaming = sp; newName = rec.displayName(sp) } label: {
+                                        SpeakerChip(name: rec.displayName(sp), colorKey: sp, compact: true)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("Rename \(rec.displayName(sp))")
                                 }
                             }
                         }
@@ -125,13 +137,16 @@ struct TranscriptPane: View {
                 ContentUnavailableView(rec.status == .transcribing ? "Transcribing…" : "No transcript",
                                        systemImage: "text.alignleft",
                                        description: Text(state.progress[rec.id] ?? ""))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
                         let list = filtered
+                        let main = rec.mainLabels
                         ForEach(Array(list.enumerated()), id: \.element.id) { i, seg in
-                            SegmentRow(speaker: seg.speaker, time: seg.start, text: seg.text,
-                                       continued: i > 0 && list[i - 1].speaker == seg.speaker)
+                            SegmentRow(speaker: rec.displayName(seg.speaker), time: seg.start, text: seg.text,
+                                       continued: i > 0 && main[list[i - 1].speaker] == main[seg.speaker],
+                                       colorKey: main[seg.speaker] ?? seg.speaker)
                         }
                     }
                     .padding(20)
@@ -140,7 +155,7 @@ struct TranscriptPane: View {
         }
         .sheet(item: Binding(get: { renaming.map { IdentifiedString(value: $0) } }, set: { renaming = $0?.value })) { item in
             VStack(alignment: .leading, spacing: 12) {
-                Text("Rename “\(item.value)”").font(.headline)
+                Text("Rename “\(rec.displayName(item.value))”").font(.headline)
                 TextField("Name", text: $newName).textFieldStyle(.roundedBorder).frame(width: 260)
                     .onSubmit { commitRename(item.value) }
                 HStack {
@@ -156,11 +171,11 @@ struct TranscriptPane: View {
     private var filtered: [TranscriptSegment] {
         let q = search.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else { return rec.activeSegments }
-        return rec.activeSegments.filter { $0.text.localizedCaseInsensitiveContains(q) || $0.speaker.localizedCaseInsensitiveContains(q) }
+        return rec.activeSegments.filter { $0.text.localizedCaseInsensitiveContains(q) || rec.displayName($0.speaker).localizedCaseInsensitiveContains(q) }
     }
 
-    private func commitRename(_ old: String) {
-        state.renameSpeaker(rec.id, from: old, to: newName)
+    private func commitRename(_ label: String) {
+        state.renameSpeaker(rec.id, label: label, to: newName)
         renaming = nil
     }
 }
@@ -193,7 +208,7 @@ struct SummaryPane: View {
                         .disabled(rec.activeSegments.isEmpty || rec.status == .transcribing || rec.status == .refining)
                 }
                 Button(editing ? "Done" : "Edit") {
-                    if editing { state.update(rec.id) { $0.summary = draft } } else { draft = rec.summary }
+                    if editing { state.update(rec.id) { $0.setEditedSummary(draft) } } else { draft = rec.summaryText }
                     editing.toggle()
                 }
                 .disabled(rec.status == .summarizing)
@@ -219,9 +234,10 @@ struct SummaryPane: View {
                          ? "Large models can take a little while to load the first time."
                          : "Summaries are written by your local llama.cpp model (\(Prefs.model.isEmpty ? "none chosen; see Settings" : Prefs.model)).")
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    MarkdownView(markdown: rec.summary)
+                    MarkdownView(markdown: rec.summaryText)
                         .padding(20)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if let m = rec.summaryModel, rec.status != .summarizing {
@@ -246,9 +262,10 @@ struct ProcessingMenu: View {
             Text(Prefs.accurateEngine == .nemotron ? NemotronTranscribe.shared.summary
                  : Prefs.transcriptionModel.isEmpty ? "No audio model chosen (Settings › Transcription)" : "Model: \(Prefs.transcriptionModel)")
             Button(rec.hasAccurate ? "Run accurate pass again" : "Run accurate pass now") {
-                Task { await state.refine(rec.id) }
+                state.runAccuratePass(rec.id)
             }
             .disabled(!state.hasAudio(rec.id) || [.transcribing, .refining, .recording].contains(rec.status))
+            QueueButton(rec: rec)
             if let raw = rec.accurateRaw, !raw.isEmpty {
                 Button("Copy the audio model's raw output") { Exporter.copy(raw) }
             }

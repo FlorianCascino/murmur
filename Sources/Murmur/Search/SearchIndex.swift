@@ -144,8 +144,8 @@ final class SearchIndex {
     /// Changes when anything searchable in the meeting changes.
     static func signature(_ rec: Recording) -> String {
         var h: UInt64 = 0xcbf29ce484222325
-        let text = rec.title + "\u{1}" + rec.summary + "\u{1}" + rec.notes + "\u{1}"
-            + rec.activeSegments.map { "\($0.speaker):\($0.text)" }.joined(separator: "\n")
+        let text = rec.title + "\u{1}" + rec.summaryText + "\u{1}" + rec.notes + "\u{1}"
+            + rec.activeSegments.map { "\(rec.displayName($0.speaker)):\($0.text)" }.joined(separator: "\n")
         for b in text.utf8 { h = (h ^ UInt64(b)) &* 0x100000001b3 }
         return String(h, radix: 16)
     }
@@ -156,7 +156,7 @@ final class SearchIndex {
         var text = ""
         var start: TimeInterval?
         for seg in rec.activeSegments {
-            let line = "\(seg.speaker): \(seg.text)"
+            let line = "\(rec.displayName(seg.speaker)): \(seg.text)"
             if text.count + line.count > 700, !text.isEmpty {
                 out.append(Chunk(recordingID: rec.id, kind: .transcript, start: start, text: text))
                 text = ""; start = nil
@@ -167,7 +167,7 @@ final class SearchIndex {
         if !text.isEmpty { out.append(Chunk(recordingID: rec.id, kind: .transcript, start: start, text: text)) }
 
         var part = ""
-        for para in rec.summary.components(separatedBy: "\n\n") where !para.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        for para in rec.summaryText.components(separatedBy: "\n\n") where !para.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             if part.count + para.count > 900, !part.isEmpty {
                 out.append(Chunk(recordingID: rec.id, kind: .summary, start: nil, text: part)); part = ""
             }

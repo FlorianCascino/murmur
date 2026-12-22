@@ -4,12 +4,7 @@ import Foundation
 /// After recording: transcribes each audio track in full (more accurate than the
 /// live preview), works out who spoke when, and builds the saved transcript.
 enum FinalTranscriber {
-    struct Word {
-        var text: String
-        var start: TimeInterval
-        var end: TimeInterval
-        var speaker: String
-    }
+    typealias Word = SpeakerSmoothing.Word
 
     struct SpeakerTurn {
         var speaker: String
@@ -120,23 +115,15 @@ enum FinalTranscriber {
         // A single voice on the call track stays "Others"; numbers only help with two or more.
         let single = singleKeepsLabel && Set(turns.map(\.speaker)).count == 1
 
-        var last: String?
-        return words.map { word in
-            var w = word
-            let mid = Float((w.start + w.end) / 2 - offset)
-            let hit = turns.first { mid >= $0.start && mid <= $0.end }
-                ?? turns.min { abs(center($0) - mid) < abs(center($1) - mid) }
-            if let hit {
-                w.speaker = single ? word.speaker : hit.speaker
-                last = w.speaker
-            } else if let last {
-                w.speaker = last
-            }
-            return w
-        }
-    }
+        if single { return words }
 
-    private static func center(_ s: SpeakerTurn) -> Float { (s.start + s.end) / 2 }
+        let spans = turns.map { (speaker: $0.speaker, start: Double($0.start), end: Double($0.end)) }
+        return SpeakerSmoothing.smooth(words.map { word in
+            var w = word
+            w.speaker = SpeakerSmoothing.speaker(from: w.start - offset, to: w.end - offset, in: spans) ?? w.speaker
+            return w
+        })
+    }
 
     /// With speakers instead of headphones the microphone also hears the call.
     /// Drop microphone words that repeat what the system track said at the same time.
