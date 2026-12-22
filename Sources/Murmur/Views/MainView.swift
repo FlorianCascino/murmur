@@ -139,6 +139,7 @@ struct RecordingListView: View {
                             Divider()
                             ForEach(state.folders) { f in Button(f.name) { state.move([rec.id], to: f.id) } }
                         }
+                        QueueButton(rec: rec)
                         Button("Show in Finder") { state.revealInFinder(rec.id) }
                         Button("Delete Audio Only") { state.deleteAudio(rec.id) }
                             .disabled(rec.id == state.activeID)
@@ -148,6 +149,7 @@ struct RecordingListView: View {
                     }
             }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) { QueueBar() }
         .searchable(text: $state.searchText, placement: .sidebar, prompt: "Search titles, transcripts, summaries")
         .navigationTitle(title)
         .toolbar {
@@ -209,7 +211,7 @@ struct RecordingRow: View {
                     case .refining: ProgressView().controlSize(.mini); Text("Accurate pass")
                     case .summarizing: ProgressView().controlSize(.mini); Text("Summarizing")
                     case .failed: Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
-                    default: EmptyView()
+                    default: if rec.queuedForAccurate != nil { Label("Queued", systemImage: "clock") }
                     }
                 }
             }

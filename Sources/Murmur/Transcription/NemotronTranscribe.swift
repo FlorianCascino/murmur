@@ -258,8 +258,9 @@ final class NemotronTranscribe {
                        "--read-timeout", "3600", "--write-timeout", "3600", "--max-upload-mb", "1024"]
         p.standardOutput = log
         p.standardError = log
-        p.terminationHandler = { _ in
+        p.terminationHandler = { ended in
             Task { @MainActor in
+                guard NemotronTranscribe.shared.server === ended else { return }   // a newer one runs already
                 NemotronTranscribe.shared.serverRunning = false
                 NemotronTranscribe.shared.server = nil
             }
@@ -337,12 +338,17 @@ final class NemotronTranscribe {
             let d = obj["duration"] as? Double ?? 0
             return t.isEmpty ? [] : TranscriptParser.parse(t, offset: 0, duration: d)
         }
-        var out: [TranscriptSegment] = []
+        var spoken: [SpeakerSmoothing.Word] = []
         for w in words {
             guard let word = (w["word"] as? String)?.trimmingCharacters(in: .whitespaces), !word.isEmpty else { continue }
-            let start = number(w["start"]) ?? out.last?.end ?? 0
+            let start = number(w["start"]) ?? spoken.last?.end ?? 0
             let end = max(start, number(w["end"]) ?? start)
-            let speaker = speakerName(w["speaker"]) ?? out.last?.speaker ?? "Speaker 1"
+            let speaker = speakerName(w["speaker"]) ?? spoken.last?.speaker ?? "Speaker 1"
+            spoken.append(SpeakerSmoothing.Word(text: word, start: start, end: end, speaker: speaker))
+        }
+        var out: [TranscriptSegment] = []
+        for w in SpeakerSmoothing.smooth(spoken) {
+            let (word, start, end, speaker) = (w.text, w.start, w.end, w.speaker)
             if var last = out.last, last.speaker == speaker, start - last.end < 2, end - last.start < 40 {
                 last.text += (word.first.map { ",.;:!?)".contains($0) } ?? false) ? word : " " + word
                 last.end = end

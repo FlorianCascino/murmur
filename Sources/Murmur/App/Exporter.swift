@@ -9,10 +9,10 @@ enum Exporter {
         df.dateStyle = .long
         df.timeStyle = .short
         var out = "# \(rec.title)\n\n_\(df.string(from: rec.createdAt)) · \(Recording.clock(rec.duration))_\n\n"
-        if kind != .transcript, !rec.summary.isEmpty { out += rec.summary + "\n\n" }
+        if kind != .transcript, !rec.summary.isEmpty { out += rec.summaryText + "\n\n" }
         if kind != .summary {
             if kind == .both { out += "---\n\n## Transcript\n\n" }
-            out += rec.activeSegments.map { "**\($0.speaker)** [\(Recording.clock($0.start))]: \($0.text)" }.joined(separator: "\n\n")
+            out += rec.activeSegments.map { "**\(rec.displayName($0.speaker))** [\(Recording.clock($0.start))]: \($0.text)" }.joined(separator: "\n\n")
             out += "\n"
         }
         return out

@@ -49,8 +49,16 @@ final class AppState {
     private var system: SystemAudioRecorder?
     private var live: LiveTranscriber?
     private var summaryTasks: [UUID: Task<Void, Never>] = [:]
+    /// The latest summary run per recording; an older one that is still ending must not touch it.
+    private var summaryRuns: [UUID: UUID] = [:]
+
+    // Accurate pass queue
+    private(set) var queueRunning = false
+    private(set) var queueCurrent: UUID?
+    private var queueTask: Task<Void, Never>?
 
     init() {
+        Prefs.migrate()
         recordings = store.loadAll()
         templates = store.loadTemplates()
         folders = store.loadFolders()
@@ -194,6 +202,7 @@ final class AppState {
         mic?.stop(); mic = nil
         system?.stop(); system = nil
         let liveText = live?.lines ?? []
+        let names = liveNames
         await live?.stop()
         live = nil
         activeID = nil
@@ -203,13 +212,13 @@ final class AppState {
             $0.duration = Date().timeIntervalSince(start)
             $0.status = .transcribing
         }
-        await transcribe(id, fallback: liveText)
+        await transcribe(id, fallback: liveText, liveNames: names)
     }
 
     // MARK: - Processing
 
     /// - andSummarize: write the summary afterwards; nil follows Settings.
-    func transcribe(_ id: UUID, fallback: [LiveTranscriber.Line] = [], andSummarize: Bool? = nil) async {
+    func transcribe(_ id: UUID, fallback: [LiveTranscriber.Line] = [], liveNames: [String: String] = [:], andSummarize: Bool? = nil) async {
         let thenSummarize = andSummarize ?? Prefs.autoSummarize
         guard let rec = recording(id) else { return }
         update(id) { $0.status = .transcribing; $0.errorMessage = nil }
@@ -221,7 +230,7 @@ final class AppState {
             if let imported = rec.importedFileName {
                 let url = store.importedURL(id, ext: (imported as NSString).pathExtension)
                 let segments = try await FinalTranscriber.transcribeFile(url, engine: rec.options.speakerEngine, progress: progressHandler)
-                update(id) { $0.segments = segments; $0.status = .ready }
+                update(id) { $0.setStandard(segments); $0.status = .ready }
             } else {
                 let micURL = store.micURL(id), sysURL = store.systemURL(id)
                 let out = try await FinalTranscriber.transcribeRecording(
@@ -230,7 +239,8 @@ final class AppState {
                     engine: rec.options.speakerEngine,
                     progress: progressHandler)
                 update(id) {
-                    $0.segments = out.segments
+                    $0.setStandard(out.segments)
+                    $0.takeNames(liveNames, from: fallback)
                     $0.micSpeechRanges = out.micSpeech.map { [$0.lowerBound, $0.upperBound] }
                     $0.status = .ready
                 }
@@ -238,8 +248,9 @@ final class AppState {
         } catch {
             let backup = fallback.map { TranscriptSegment(speaker: $0.speaker, start: $0.start, end: $0.start, text: $0.text) }
             update(id) {
-                $0.segments = backup
-                $0.status = backup.isEmpty ? .failed : .ready
+                // A failed retranscribe keeps the transcript there was.
+                if !backup.isEmpty { $0.segments = backup; $0.speakerNames.merge(liveNames) { a, _ in a } }
+                $0.status = $0.segments.isEmpty ? .failed : .ready
                 $0.errorMessage = "Transcription failed: \(error.localizedDescription)" + (backup.isEmpty ? "" : " Showing the live preview instead.")
             }
         }
@@ -252,11 +263,12 @@ final class AppState {
         }
         releaseSpeechModelsIfIdle()
         if thenSummarize { summarize(id) }
-        else if !done.keepAudio, done.importedFileName == nil { store.deleteAudio(id) }
+        else { deleteAudioIfUnwanted(id) }
     }
 
     /// The accurate after-meeting pass: built-in Nemotron 3.5 Transcribe or an audio model on llama.cpp.
-    func refine(_ id: UUID, thenSummarize: Bool = false) async {
+    /// - keepEngine: leave the audio model loaded for the next recording in the queue.
+    func refine(_ id: UUID, thenSummarize: Bool = false, keepEngine: Bool = false) async {
         guard let rec = recording(id) else { return }
         let fm = FileManager.default
         var tracks: [(url: URL, offset: TimeInterval)] = []
@@ -283,7 +295,10 @@ final class AppState {
         } else if Prefs.manageModels, let model {
             _ = await connectToServer()
             do { try await ensureLoaded(model, client: transcriptionClient, progressFor: id) } catch {
-                update(id) { $0.status = .ready; $0.errorMessage = "Could not load \(model): \(error.localizedDescription)" }
+                update(id) {
+                    $0.status = .ready
+                    if !Self.isCancellation(error) { $0.errorMessage = "Could not load \(model): \(error.localizedDescription)" }
+                }
                 progress[id] = nil
                 if thenSummarize { summarize(id) }
                 return
@@ -299,23 +314,89 @@ final class AppState {
             let segments = result.segments
             update(id) {
                 $0.accurateRaw = result.raw
-                $0.accurateSegments = segments.isEmpty ? nil : segments
-                $0.accurateModel = modelName
-                $0.preferredVersion = .accurate
                 $0.status = .ready
-                if segments.isEmpty { $0.errorMessage = "The audio model returned an empty transcript; keeping the standard one." }
+                if !segments.isEmpty {
+                    $0.setAccurate(segments)
+                    $0.accurateModel = modelName
+                    $0.queuedForAccurate = nil
+                } else { $0.errorMessage = "The audio model returned an empty transcript; keeping the standard one." }
             }
         } catch {
-            update(id) { $0.status = .ready; $0.errorMessage = "Accurate pass failed: \(error.localizedDescription) The standard transcript is kept." }
+            update(id) {
+                $0.status = .ready
+                if !Self.isCancellation(error) { $0.errorMessage = "Accurate pass failed: \(error.localizedDescription) The standard transcript is kept." }
+            }
         }
         progress[id] = nil
         releaseSpeechModelsIfIdle()
-        if engine == .nemotron {
-            if !recordings.contains(where: { $0.status == .refining && $0.id != id }) { NemotronTranscribe.shared.stop() }
-        } else if let model, model != Prefs.model { await release(model, client: transcriptionClient) }
+        if !keepEngine { await releaseAccurateEngine() }
         if thenSummarize { summarize(id) }
-        else if let r = recording(id), !r.keepAudio, r.importedFileName == nil { store.deleteAudio(id) }
+        else { deleteAudioIfUnwanted(id) }
     }
+
+    /// Unloads the audio model unless another accurate pass needs it.
+    private func releaseAccurateEngine() async {
+        guard !queueRunning, !recordings.contains(where: { $0.status == .refining }) else { return }
+        NemotronTranscribe.shared.stop()
+        let model = Prefs.transcriptionModel
+        if !model.isEmpty, model != Prefs.model { await release(model, client: transcriptionClient) }
+    }
+
+    /// Recordings made without "keep audio" lose it once nothing needs it any more.
+    private func deleteAudioIfUnwanted(_ id: UUID) {
+        guard let r = recording(id), !r.keepAudio, r.importedFileName == nil, r.queuedForAccurate == nil else { return }
+        store.deleteAudio(id)
+    }
+
+    static func isCancellation(_ error: Error) -> Bool {
+        Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled
+    }
+
+    // MARK: - Accurate pass queue
+
+    /// Recordings waiting for an accurate pass, first added first. Kept across restarts.
+    var accurateQueue: [Recording] {
+        recordings.filter { $0.queuedForAccurate != nil }.sorted { $0.queuedForAccurate! < $1.queuedForAccurate! }
+    }
+
+    func setQueued(_ id: UUID, _ queued: Bool) {
+        update(id) { $0.queuedForAccurate = queued ? ($0.queuedForAccurate ?? Date()) : nil }
+    }
+
+    /// Runs the pass now, or behind the others while the queue is running: two at once don't fit in memory.
+    func runAccuratePass(_ id: UUID) {
+        if queueRunning { setQueued(id, true) } else { Task { await refine(id) } }
+    }
+
+    /// Runs the queued passes one after another. The Mac doesn't fall asleep meanwhile, and the
+    /// queue waits while you record.
+    func runQueue() {
+        guard !queueRunning, !accurateQueue.isEmpty else { return }
+        queueRunning = true
+        queueTask = Task {
+            let awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled],
+                                                              reason: "Accurate pass queue")
+            var tried: Set<UUID> = []   // one that fails stays queued, but is not repeated in this run
+            while !Task.isCancelled {
+                let waiting = accurateQueue.filter { !tried.contains($0.id) }
+                if waiting.isEmpty { break }
+                guard !isRecording, let next = waiting.first(where: { [.ready, .failed].contains($0.status) }) else {
+                    try? await Task.sleep(for: .seconds(3))
+                    continue
+                }
+                tried.insert(next.id)
+                queueCurrent = next.id
+                await refine(next.id, keepEngine: true)
+                queueCurrent = nil
+            }
+            queueRunning = false
+            queueTask = nil
+            await releaseAccurateEngine()
+            ProcessInfo.processInfo.endActivity(awake)
+        }
+    }
+
+    func stopQueue() { queueTask?.cancel() }
 
     private func releaseSpeechModelsIfIdle() {
         guard !Prefs.keepSpeechModelLoaded, !isRecording,
@@ -327,35 +408,49 @@ final class AppState {
         guard let rec = recording(id), !rec.activeSegments.isEmpty else { return }
         let tpl = template ?? self.template(for: rec)
         summaryTasks[id]?.cancel()
-        update(id) { $0.status = .summarizing; $0.templateID = tpl.id; $0.errorMessage = nil; $0.summary = "" }
+        update(id) { $0.status = .summarizing; $0.templateID = tpl.id; $0.errorMessage = nil }
         progress[id] = "Writing the summary…"
         let summarizer = Summarizer(client: client, model: Prefs.model.isEmpty ? nil : Prefs.model,
                                     maxCharsPerRequest: Prefs.maxCharsPerRequest)
         let summaryModel = Prefs.model
+        let speakers = rec.speakers
+        let run = UUID()
+        summaryRuns[id] = run
+        /// Ends without a new summary: back to the one there was, or what was written so far.
+        func end(_ message: String?) {
+            guard summaryRuns[id] == run else { return }
+            update(id) {
+                if !rec.summary.isEmpty { $0.summary = rec.summary; $0.summarySpeakers = rec.summarySpeakers }
+                else if $0.summary.hasPrefix("_Reading part") { $0.summary = "" }
+                $0.status = .ready
+                $0.errorMessage = message
+            }
+        }
         summaryTasks[id] = Task {
             if Prefs.manageModels, !summaryModel.isEmpty {
                 _ = await connectToServer()
                 do { try await ensureLoaded(summaryModel, client: client, progressFor: id) } catch {
-                    update(id) { $0.status = .ready; $0.errorMessage = "Could not load \(summaryModel): \(error.localizedDescription)" }
-                    progress[id] = nil
-                    summaryTasks[id] = nil
+                    end(Self.isCancellation(error) ? nil : "Could not load \(summaryModel): \(error.localizedDescription)")
+                    if summaryRuns[id] == run { progress[id] = nil; summaryTasks[id] = nil }
                     return
                 }
                 progress[id] = "Writing the summary…"
             }
             do {
-                let text = try await summarizer.summarize(recording: rec, template: tpl) { [weak self] partial in
-                    self?.update(id, save: false) { $0.summary = partial }
+                let text = try await summarizer.summarize(recording: rec, speakers: speakers, template: tpl) { [weak self] partial in
+                    guard let self, self.summaryRuns[id] == run else { return }
+                    self.update(id, save: false) { $0.summary = partial; $0.summarySpeakers = speakers }
                 }
-                update(id) { $0.summary = text; $0.summaryModel = Prefs.model; $0.status = .ready }
-            } catch is CancellationError {
-                update(id) { $0.status = .ready }
+                guard summaryRuns[id] == run else { return }
+                let marked = SummaryNames.normalize(text, count: speakers.count, transcript: rec.markedTranscript(speakers))
+                update(id) { $0.summary = marked; $0.summarySpeakers = speakers; $0.summaryModel = Prefs.model; $0.status = .ready }
             } catch {
-                update(id) { $0.status = .ready; $0.errorMessage = "Summary failed: \(error.localizedDescription)" }
+                end(Self.isCancellation(error) ? nil : "Summary failed: \(error.localizedDescription)")
             }
+            guard summaryRuns[id] == run else { return }
             progress[id] = nil
             summaryTasks[id] = nil
-            if let r = recording(id), !r.keepAudio, r.importedFileName == nil { store.deleteAudio(id) }
+            deleteAudioIfUnwanted(id)
             // Unload once nothing else is waiting for the model.
             if summaryTasks.isEmpty, !isRecording,
                !recordings.contains(where: { [.transcribing, .refining].contains($0.status) }) {
@@ -463,16 +558,9 @@ final class AppState {
 
     func hasAudio(_ id: UUID) -> Bool { !store.audioFiles(id).isEmpty }
 
-    func renameSpeaker(_ id: UUID, from old: String, to new: String) {
-        let name = new.trimmingCharacters(in: .whitespaces)
-        guard !name.isEmpty, name != old else { return }
-        update(id) { rec in
-            for i in rec.segments.indices where rec.segments[i].speaker == old { rec.segments[i].speaker = name }
-            if var a = rec.accurateSegments {
-                for i in a.indices where a[i].speaker == old { a[i].speaker = name }
-                rec.accurateSegments = a
-            }
-        }
+    /// Names a voice in every version of the transcript and in the summary.
+    func renameSpeaker(_ id: UUID, label: String, to name: String) {
+        update(id) { $0.rename(label, to: name) }
     }
 
     func revealInFinder(_ id: UUID) {
@@ -491,7 +579,7 @@ final class AppState {
         let q = searchText.trimmingCharacters(in: .whitespaces)
         if !q.isEmpty {
             list = list.filter { r in
-                r.title.localizedCaseInsensitiveContains(q) || r.summary.localizedCaseInsensitiveContains(q)
+                r.title.localizedCaseInsensitiveContains(q) || r.summaryText.localizedCaseInsensitiveContains(q)
                     || r.notes.localizedCaseInsensitiveContains(q)
                     || r.activeSegments.contains { $0.text.localizedCaseInsensitiveContains(q) }
             }

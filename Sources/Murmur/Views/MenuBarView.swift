@@ -55,6 +55,15 @@ struct MenuBarView: View {
                 }
             }
 
+            if !state.accurateQueue.isEmpty, !state.isRecording {
+                PanelRow { state.queueRunning ? state.stopQueue() : state.runQueue() } label: {
+                    Image(systemName: state.queueRunning ? "stop.circle" : "clock").foregroundStyle(Theme.accent)
+                    Text(state.queueRunning ? "Stop the accurate pass queue" : "Run accurate pass queue (\(state.accurateQueue.count))")
+                    Spacer(minLength: 0)
+                }
+                .help("Runs the waiting accurate passes one after another; for when you don't need your Mac")
+            }
+
             if Updater.shared.available != nil || Updater.shared.isOutsideInstallLocation, !state.isRecording {
                 PanelRow { Updater.shared.install() } label: {
                     Image(systemName: "arrow.down.circle.fill").foregroundStyle(Theme.accent)

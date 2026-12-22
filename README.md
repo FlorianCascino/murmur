@@ -15,15 +15,19 @@ notes with **your own llama.cpp models**.
 - **Live preview:** words appear a few seconds after they're spoken (Parakeet v3 via
   [FluidAudio](https://github.com/FluidInference/FluidAudio), on the Neural Engine).
 - **Final transcript:** after you stop, each track is transcribed again in full and the
-  call audio is split by voice (Speaker 1, Speaker 2…). Rename speakers by clicking them.
+  call audio is split by voice (Speaker 1, Speaker 2…). Rename speakers by clicking them:
+  the name also appears in the summary, and stays when a pass is run again. A stray last word
+  of a sentence is put back with the speaker of that sentence.
 - **Summaries:** sent to a llama.cpp server on this Mac through its OpenAI-compatible API.
   Pick any model the server lists, edit the templates, regenerate with a different one.
   Long recordings are summarized in parts first. `<think>` reasoning is stripped.
 - **Accurate pass (optional, per recording):** after the meeting the whole audio goes to an
   audio model on your llama.cpp server (e.g. NVIDIA Nemotron 3.5 Transcribe) via
-  `/v1/audio/transcriptions`, asking for a speaker-labelled transcript. Switch between the
-  standard and accurate transcript; summaries use the one shown. Your own voice is
+  `/v1/audio/transcriptions`, asking for a speaker-labelled transcript. Both versions are
+  kept: switch with the First version / Accurate pass tabs; summaries use the one shown. Your own voice is
   recognised from the microphone track and labelled "You".
+- **Accurate pass queue:** add recordings (right-click, or under Processing) and press Start
+  when you don't need your Mac. They run one by one and the Mac stays awake (keep the lid open).
 - **Speaker separation:** Standard (pyannote) or Nemotron 3 Diarization, per recording.
 - **Folders:** drag recordings onto folders; sort by date, title or length.
 - **Upload audio:** in the library (toolbar, ⌘U, or drop files on the window) or from the

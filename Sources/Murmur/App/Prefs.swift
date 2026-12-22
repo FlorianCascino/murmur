@@ -4,6 +4,15 @@ import Foundation
 enum Prefs {
     private static let d = UserDefaults.standard
 
+    /// Changes to stored settings that come with an update; each runs once.
+    static func migrate() {
+        // The accurate pass became something you choose per meeting (or queue), not a default.
+        if !d.bool(forKey: "accuratePassIsOptIn") {
+            defaultAccuratePass = false
+            d.set(true, forKey: "accuratePassIsOptIn")
+        }
+    }
+
     static var serverURL: String {
         get { d.string(forKey: "serverURL") ?? LlamaService.runningServiceURL()?.absoluteString ?? LlamaService.defaultURLs[0] }
         set { d.set(newValue, forKey: "serverURL") }
