@@ -5,6 +5,7 @@ import Foundation
 /// second off, which puts that word on the wrong side of a speaker change.
 enum SpeakerSmoothing {
     struct Word {
+        var id = UUID()
         var text: String
         var start: TimeInterval
         var end: TimeInterval
