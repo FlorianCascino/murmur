@@ -39,6 +39,7 @@ enum FinalTranscriber {
         }
 
         var micWords: [Word] = []
+        var spokenMic: [Conversation.Utterance] = []
         if let mic {
             progress("Transcribing your microphone…")
             micWords = try await words(in: mic, models: models, offset: micOffset, speaker: LiveTranscriber.youLabel)
@@ -46,14 +47,12 @@ enum FinalTranscriber {
                 // In-room meeting: everyone is on the microphone, so separate the voices there.
                 progress("Working out who said what…")
                 micWords = try await assignSpeakers(micWords, file: mic, offset: micOffset, engine: engine, singleKeepsLabel: false)
-            } else {
-                micWords = removeEcho(micWords, against: systemWords)
             }
+            spokenMic = Conversation.withoutEcho(Conversation.utterances(micWords), call: systemWords)
         }
 
-        let all = (micWords + systemWords).sorted { $0.start < $1.start }
-        let micSpeech = systemWords.isEmpty ? [] : micWords.map { $0.start...max($0.start, $0.end) }
-        return Output(segments: group(all), micSpeech: micSpeech)
+        let micSpeech = systemWords.isEmpty ? [] : spokenMic.flatMap(\.words).map { $0.start...max($0.start, $0.end) }
+        return Output(segments: Conversation.segments(spokenMic + Conversation.utterances(systemWords)), micSpeech: micSpeech)
     }
 
     /// For an imported audio file: one track, speakers separated by voice.
@@ -66,7 +65,7 @@ enum FinalTranscriber {
             progress("Working out who said what…")
             w = try await assignSpeakers(w, file: url, offset: 0, engine: engine, singleKeepsLabel: false)
         }
-        return group(w)
+        return Conversation.segments(Conversation.utterances(w))
     }
 
     // MARK: - Steps
@@ -123,46 +122,5 @@ enum FinalTranscriber {
             w.speaker = SpeakerSmoothing.speaker(from: w.start - offset, to: w.end - offset, in: spans) ?? w.speaker
             return w
         })
-    }
-
-    /// With speakers instead of headphones the microphone also hears the call.
-    /// Drop microphone words that repeat what the system track said at the same time.
-    private static func removeEcho(_ mic: [Word], against system: [Word]) -> [Word] {
-        guard !system.isEmpty else { return mic }
-        let window: TimeInterval = 1.5
-        func norm(_ s: String) -> String { s.lowercased().filter { $0.isLetter || $0.isNumber } }
-        // Look at runs of mic words between pauses, and drop a run when most of it echoes.
-        var runs: [[Word]] = []
-        for w in mic {
-            if let prev = runs.last?.last, w.start - prev.end < 0.8 { runs[runs.count - 1].append(w) } else { runs.append([w]) }
-        }
-        var kept: [Word] = []
-        for run in runs {
-            let echoed = run.filter { w in
-                let n = norm(w.text)
-                return !n.isEmpty && system.contains { abs($0.start - w.start) < window && norm($0.text) == n }
-            }.count
-            if Double(echoed) / Double(run.count) < 0.6 { kept += run }
-        }
-        return kept
-    }
-
-    /// Joins words into lines: same speaker, no long pause, at most ~60 words.
-    private static func group(_ words: [Word]) -> [TranscriptSegment] {
-        var out: [TranscriptSegment] = []
-        var wordCount = 0
-        for w in words {
-            if var last = out.last, last.speaker == w.speaker, w.start - last.end < 1.5,
-               !(wordCount > 60 && last.text.last.map { ".?!".contains($0) } == true) {
-                last.text += " " + w.text
-                last.end = w.end
-                out[out.count - 1] = last
-                wordCount += 1
-            } else {
-                out.append(TranscriptSegment(speaker: w.speaker, start: w.start, end: w.end, text: w.text))
-                wordCount = 1
-            }
-        }
-        return out
     }
 }

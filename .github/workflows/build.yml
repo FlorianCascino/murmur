@@ -1,6 +1,7 @@
 name: Build Murmur
+# Only when started by hand: macOS runners use up the monthly minutes quickly.
+# Builds are normally made on the Mac with ./build-app.sh.
 on:
-  push:
   workflow_dispatch:
 permissions:
   contents: write

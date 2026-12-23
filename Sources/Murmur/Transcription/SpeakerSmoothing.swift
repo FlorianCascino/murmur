@@ -5,6 +5,7 @@ import Foundation
 /// second off, which puts that word on the wrong side of a speaker change.
 enum SpeakerSmoothing {
     struct Word {
+        var id = UUID()
         var text: String
         var start: TimeInterval
         var end: TimeInterval
@@ -45,6 +46,16 @@ enum SpeakerSmoothing {
                 }
             }
             guard runs.count > 1 else { return }
+            // Three or more changes of speaker inside one sentence is flicker, not conversation:
+            // the voice with the most words gets the sentence.
+            if runs.count >= 4 {
+                var counts: [String: Int] = [:]
+                for i in range { counts[words[i].speaker, default: 0] += 1 }
+                let most = counts.values.max()
+                let speaker = words[range].first { counts[$0.speaker] == most }?.speaker ?? words[range.lowerBound].speaker
+                for i in range { words[i].speaker = speaker }
+                return
+            }
             func stray(_ run: ClosedRange<Int>, beside other: ClosedRange<Int>) -> Bool {
                 run.count <= 2 && run.count * 2 <= other.count
             }

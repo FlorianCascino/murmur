@@ -25,13 +25,14 @@ enum LiveSpeechEngine: String, CaseIterable, Identifiable {
 @MainActor
 final class LiveTranscriber {
     struct Line: Identifiable, Equatable {
-        let id = UUID()
+        var id = UUID()
         var speaker: String
         var start: TimeInterval
         var text: String
     }
 
     private(set) var lines: [Line] = []
+    private var conversation = LiveConversation()
     /// Words not yet settled, per source.
     private(set) var volatile: [String: String] = [:]
     var onChange: (() -> Void)?
@@ -84,7 +85,7 @@ final class LiveTranscriber {
 
     func start(startDate: Date) async throws {
         self.startDate = startDate
-        lines = []; volatile = [:]; pending = [:]; lastConfirmed = [:]; wordTimes = [:]; assignedUntil = [:]; lastSpeaker = [:]
+        lines = []; conversation = LiveConversation(); volatile = [:]; pending = [:]; lastConfirmed = [:]; wordTimes = [:]; assignedUntil = [:]; lastSpeaker = [:]
         engine = Prefs.liveEngine
 
         // Speaker separation loads beside the recognizer and joins in when ready.
@@ -196,13 +197,14 @@ final class LiveTranscriber {
                 speaker = plainName(label)
             }
             lastSpeaker[label] = speaker
-            append(w.word.trimmingCharacters(in: .whitespaces), speaker: speaker, at: w.startTime)
+            conversation.add(SpeakerSmoothing.Word(text: w.word.trimmingCharacters(in: .whitespaces), start: w.startTime,
+                                                   end: max(w.startTime, w.endTime), speaker: speaker), from: label)
             changed = true
         }
         pending[label] = queue
         let waiting = queue.map(\.word).joined(separator: " ").trimmingCharacters(in: .whitespaces)
         if volatile[label] != waiting { volatile[label] = waiting; changed = true }
-        if changed { onChange?() }
+        if changed { lines = conversation.lines; onChange?() }
     }
 
     // MARK: Parakeet path: confirmed text, times from the token timings
@@ -247,21 +249,9 @@ final class LiveTranscriber {
                 speaker = slot?.speaker(from: t, to: t + 0.4).map { "\(prefix) \($0 + 1)" } ?? lastSpeaker[label] ?? plainName(label)
             }
             lastSpeaker[label] = speaker
-            append(word, speaker: speaker, at: t)
+            conversation.add(SpeakerSmoothing.Word(text: word, start: t, end: t + 0.3, speaker: speaker), from: label)
         }
-    }
-
-    // MARK: Lines
-
-    private func append(_ text: String, speaker: String, at time: TimeInterval) {
-        guard !text.isEmpty else { return }
-        let glue = text.first.map { ",.;:!?)".contains($0) } ?? false
-        if var last = lines.last, last.speaker == speaker {
-            last.text += (glue ? "" : " ") + text
-            lines[lines.count - 1] = last
-        } else {
-            lines.append(Line(speaker: speaker, start: max(0, time), text: text))
-        }
+        lines = conversation.lines
     }
 
     var plainText: String {
