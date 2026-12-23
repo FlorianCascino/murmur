@@ -56,6 +56,13 @@ final class ConversationTests: XCTestCase {
         XCTAssertEqual(live([(you, words)]).count, 1)
     }
 
+    func testFlickerInPairsBecomesOneLine() {
+        var words = say("Dit is ook een zin met veel woorden erin.", "Speaker 1", from: 0)
+        for i in words.indices where i % 4 >= 2 { words[i].speaker = "Speaker 2" }
+        XCTAssertEqual(Conversation.segments(Conversation.utterances(words)).map(\.speaker), ["Speaker 1"])
+        XCTAssertEqual(live([(you, words)]).count, 1)
+    }
+
     func testOrderAndLongMeetingLive() {
         var tracks: [SpeakerSmoothing.Word] = []
         for i in 0..<30 { tracks += say("Dit is zin nummer \(i) hier.", i % 2 == 0 ? "Speaker 1" : "Speaker 2", from: Double(i) * 4) }
